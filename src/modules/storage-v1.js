@@ -79,7 +79,7 @@
   }
 
   /* ---------- восстановление ---------- */
-  function applyDb(raw) { DATA.forEach(function (k) { if (raw[k] === undefined) del(P + k); else set(P + k, raw[k]); }); }
+  function applyDb(raw) { DATA.forEach(function (k) { var cur = get(P + k); if (raw[k] === undefined) { if (cur !== null) del(P + k); } else if (cur !== raw[k]) set(P + k, raw[k]); }); }   // пишем только изменившиеся ключи: откат при quota не требует записи
   function restore(data) {
     var before, plan;
     return dbSha().then(function (h) {
