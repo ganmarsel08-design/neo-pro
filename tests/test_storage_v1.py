@@ -133,3 +133,18 @@ async def test_s5_stable_patient_id_bed_clash_not_merged(browser, base):
     assert rep['added'] == 1 and rep['bedClash'] == [{'incoming': 'A-id', 'local': 'B-id', 'label': 'Кувез 5'}]
     kids = {k['id']: k for k in (await state(page))['kids']}
     assert [x['id'] for x in kids['B-id']['log']] == ['eb'] and [x['id'] for x in kids['A-id']['log']] == ['ea'], 'события не смешаны'
+
+
+async def test_s4b_quota_during_restore_cleans_up_and_keeps_db(browser, base):
+    """Найдено интеграционной проверкой: при quota откат не должен оставлять журнал/снимок/чистовик."""
+    from harness import QUOTA_JS
+    page, errs, _ = await open_app(browser, base, B, now=NOW)
+    before = await state(page)
+    await page.evaluate(QUOTA_JS)
+    r = await verify_restore(page, backup(INCOMING))
+    assert r['r']['ok'] is False, r
+    after = await state(page)
+    assert after['sha'] == before['sha'] and after['left'] == [], after
+    await page.evaluate("()=>{Storage.prototype.setItem=window.__realSet}")
+    r = await verify_restore(page, backup(INCOMING)); assert r['r']['ok'], r      # повтор после освобождения места
+    assert sorted(k['id'] for k in (await state(page))['kids']) == ['b1', 'b2', 'c1']
