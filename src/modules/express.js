@@ -516,8 +516,12 @@
         var val = prev && E.mode !== 'rep' ? prev.replace(/\s+$/, '') + '\n\n' + body : body;
         if (first) ee.note = val; else { ee.slotNote = ee.slotNote || {}; ee.slotNote[E.slot] = val; }
         if (!saveOK(kk)) { b.textContent = '⚠ Не сохранено — скопируйте текст'; return; } lsSet('kid', kk.id);
+        // клиническая память (эксперимент, под флагом): значения этого сеанса → подтверждённые события, только для текущего интервала
+        var cmIds = [];
+        try { var M = window.__neoMemory; if (M && M.store && M.store.recordExpress) { var cr = M.store.recordExpress({ pid: kk.id, date: E.date, slot: E.slot, f: E.f, now: Date.now(), source: (E.text || '').trim() ? 'dictation' : 'manual' }); if (cr && cr.ok) cmIds = cr.ids || []; } } catch (x) { }
         closeSheet(); try { if (N().rerender) N().rerender(); } catch (x) { }
         toast('✓ ' + esc(kk.label) + ': дневник ' + ddmm(E.date) + ' ' + esc(E.slot), 'Отменить', function () {
+          if (cmIds.length) try { window.__neoMemory.store.cancelIds(cmIds, { now: Date.now() }); } catch (x) { }   // отмена записи отменяет и события (новые версии, не удаление)
           var k3 = getKid(kk.id), e3 = k3.days[E.date] || (k3.days[E.date] = {});
           if (first) { if (prev) e3.note = prev; else delete e3.note; } else { e3.slotNote = e3.slotNote || {}; if (prev) e3.slotNote[E.slot] = prev; else delete e3.slotNote[E.slot]; }
           N().save(k3); try { N().rerender(); } catch (x) { }

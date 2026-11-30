@@ -273,5 +273,42 @@ test('невозможная дата смены отклоняется', () => 
   assert.ok(M.interval('2028-02-29', 7) && M.interval('2028-02-29', 7).end.startsWith('2028-03-01T08:30'));
 });
 
+/* ---------- экспресс-дневник → события ---------- */
+const NOW_IN = T('2026-11-29T13:10:00+05:00');   // внутри интервала 12:00–15:00 смены 29.11
+const XF = { hr: 156, rr: '48', spo2: 92, t: '36,7', mode: 'CPAP', modeK: 'niv', peep: 6, fio2: 25, feedQ: 4 };
+test('экспресс: текущий интервал → подтверждённые события со временем записи', () => {
+  const r = M.fromExpress(M.emptyJournal(), { pid: A, date: '2026-11-29', slot: '12:00–15:00', f: XF, now: NOW_IN, source: 'dictation' });
+  assert.ok(r.ok && r.ids.length === 2, JSON.stringify(r));
+  const [v, s] = r.journal.events.slice().sort((x, y) => x.type < y.type ? -1 : 1).reverse();
+  assert.strictEqual(v.type, 'vitals'); assert.deepStrictEqual(v.data.vitals, { hr: { value: 156, unit: '/мин' }, rr: { value: 48, unit: '/мин' }, spo2: { value: 92, unit: '%' }, temp: { value: 36.7, unit: '°C' } });
+  assert.strictEqual(s.type, 'support_change'); assert.deepStrictEqual(s.data, { mode: 'CPAP', params: { fio2: { value: 25, unit: '%' }, peep: { value: 6, unit: 'см вод.ст.' } } });
+  r.journal.events.forEach((e) => { assert.ok(M.validateEvent(e).ok); assert.strictEqual(e.event_time, '2026-11-29T13:10:00+05:00'); assert.strictEqual(e.status, 'confirmed'); assert.strictEqual(e.author, null); assert.strictEqual(e.source, 'dictation'); });
+  assert.ok(!r.journal.events.some((e) => /feeding/.test(e.type)), 'питание из экспресс-формы не переносится');
+});
+test('экспресс: прошлый интервал или другая дата — событий нет (время не выдумывается)', () => {
+  for (const o of [{ date: '2026-11-29', slot: '08:30–12:00' }, { date: '2026-11-28', slot: '12:00–15:00' }, { date: '2026-11-29', slot: 'весь день' }]) {
+    const j = M.emptyJournal(), r = M.fromExpress(j, Object.assign({ pid: A, f: XF, now: NOW_IN }, o));
+    assert.ok(r.ok && r.ids.length === 0 && r.skipped === 'not_current_interval' && r.journal === j, JSON.stringify(o));
+  }
+});
+test('экспресс: пустые, нулевые, текстовые значения — не события', () => {
+  const r = M.fromExpress(M.emptyJournal(), { pid: A, date: '2026-11-29', slot: '12:00–15:00', f: { hr: 0, rr: '', spo2: '92abc', t: null, mode: '  ' }, now: NOW_IN });
+  assert.ok(r.ok && r.ids.length === 0 && r.skipped === 'no_values');
+});
+test('экспресс: койка вместо пациента отклоняется; повтор — без дублей; отмена — новой версией', () => {
+  assert.strictEqual(M.fromExpress(M.emptyJournal(), { pid: 'Кувез 3', date: '2026-11-29', slot: '12:00–15:00', f: XF, now: NOW_IN }).error, 'bad_patient');
+  const o = { pid: A, date: '2026-11-29', slot: '12:00–15:00', f: XF, now: NOW_IN };
+  const r1 = M.fromExpress(M.emptyJournal(), o), r2 = M.fromExpress(r1.journal, o);
+  assert.strictEqual(r2.journal.events.length, r1.journal.events.length);
+  const c = M.cancel(r1.journal, r1.ids[0], { now: NOW_IN + 60000 }); assert.ok(c.ok);
+  assert.ok(!M.effective(c.journal, A).events.some((e) => e.event_id === r1.ids[0]), 'отменённое событие не действует');
+  assert.strictEqual(c.journal.events.length, r1.journal.events.length + 1, 'исходная версия сохранена');
+});
+test('экспресс: событие попадает в черновик своего интервала', () => {
+  const r = M.fromExpress(base(), { pid: A, date: '2026-11-29', slot: '12:00–15:00', f: { hr: 150 }, now: NOW_IN });
+  const d = draft(r.journal, A, 1, '2026-11-29');
+  assert.ok(d.source_event_ids.includes(r.ids[0]) && /ЧСС 150/.test(d.text), d.text);
+});
+
 console.log((n - failed) + '/' + n + ' тестов клинической памяти прошли');
 process.exit(failed ? 1 : 0);

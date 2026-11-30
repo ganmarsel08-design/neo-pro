@@ -3954,8 +3954,12 @@ window.__neoSaveErr = function (err, key) {
         var val = prev && E.mode !== 'rep' ? prev.replace(/\s+$/, '') + '\n\n' + body : body;
         if (first) ee.note = val; else { ee.slotNote = ee.slotNote || {}; ee.slotNote[E.slot] = val; }
         if (!saveOK(kk)) { b.textContent = '⚠ Не сохранено — скопируйте текст'; return; } lsSet('kid', kk.id);
+        // клиническая память (эксперимент, под флагом): значения этого сеанса → подтверждённые события, только для текущего интервала
+        var cmIds = [];
+        try { var M = window.__neoMemory; if (M && M.store && M.store.recordExpress) { var cr = M.store.recordExpress({ pid: kk.id, date: E.date, slot: E.slot, f: E.f, now: Date.now(), source: (E.text || '').trim() ? 'dictation' : 'manual' }); if (cr && cr.ok) cmIds = cr.ids || []; } } catch (x) { }
         closeSheet(); try { if (N().rerender) N().rerender(); } catch (x) { }
         toast('✓ ' + esc(kk.label) + ': дневник ' + ddmm(E.date) + ' ' + esc(E.slot), 'Отменить', function () {
+          if (cmIds.length) try { window.__neoMemory.store.cancelIds(cmIds, { now: Date.now() }); } catch (x) { }   // отмена записи отменяет и события (новые версии, не удаление)
           var k3 = getKid(kk.id), e3 = k3.days[E.date] || (k3.days[E.date] = {});
           if (first) { if (prev) e3.note = prev; else delete e3.note; } else { e3.slotNote = e3.slotNote || {}; if (prev) e3.slotNote[E.slot] = prev; else delete e3.slotNote[E.slot]; }
           N().save(k3); try { N().rerender(); } catch (x) { }
@@ -5022,6 +5026,33 @@ window.__neoSaveErr = function (err, key) {
     return append(journal, ev);
   }
 
+  /* ---------- экспресс-дневник → события журнала ----------
+     Структурные значения, которые врач продиктовал/ввёл в ЭТОМ сеансе и сохранил кнопкой «Записать», становятся
+     подтверждёнными событиями. Время не выдумывается: событие создаётся, только если момент сохранения лежит внутри
+     выбранного интервала (тогда event_time = момент сохранения, «на момент записи»). Ретроспективная запись (прошлый
+     интервал, «весь день») — без событий, с причиной. Питание не переносится: в экспресс-форме план и введённый объём
+     не различаются явно. Пустое — не событие; число должно быть конечным и > 0. */
+  function posNum(x) { if (x == null || x === '') return null; var v = typeof x === 'number' ? x : parseFloat(String(x).trim().replace(',', '.')); return isFinite(v) && v > 0 && /^\s*\d+(?:[.,]\d+)?\s*$/.test(String(x)) ? v : null; }
+  function fromExpress(journal, o) {
+    o = o || {}; var j = journal || emptyJournal();
+    if (typeof o.pid !== 'string' || !o.pid || BED_RE.test(o.pid)) return { ok: false, error: 'bad_patient' };
+    var now = o.now, iv = typeof now === 'number' ? intervalOf(now) : null;
+    if (!iv || iv.shift_date !== o.date || iv.label !== o.slot) return { ok: true, journal: j, ids: [], skipped: 'not_current_interval' };
+    var f = o.f || {}, t = isoLocal(now), src = o.source === 'dictation' ? 'dictation' : 'manual', evs = [];
+    var base = function (type, data) { return { event_id: 'ex-' + fnv(o.pid + '|' + now + '|' + type + '|' + canon(data)), patient_id: o.pid, event_time: t, recorded_at: t, source: src, author: o.author == null ? null : o.author, status: 'confirmed', type: type, data: data, supersedes: null, revision: 1 }; };
+    var vit = {}, map = { hr: ['hr', '/мин'], rr: ['rr', '/мин'], spo2: ['spo2', '%'], t: ['temp', '°C'] };
+    Object.keys(map).forEach(function (k) { var v = posNum(f[k]); if (v != null) vit[map[k][0]] = { value: v, unit: map[k][1] }; });
+    if (Object.keys(vit).length) evs.push(base('vitals', { vitals: vit }));
+    if (typeof f.mode === 'string' && f.mode.trim()) {
+      var par = {}, pm = { fio2: '%', peep: 'см вод.ст.', pip: 'см вод.ст.' };
+      Object.keys(pm).forEach(function (k) { var v = posNum(f[k]); if (v != null) par[k] = { value: v, unit: pm[k] }; });
+      var d = { mode: f.mode.trim() }; if (Object.keys(par).length) d.params = par; evs.push(base('support_change', d));
+    }
+    var ids = [];
+    for (var i = 0; i < evs.length; i++) { var r = append(j, evs[i]); if (!r.ok) return r; j = r.journal; ids.push(evs[i].event_id); }
+    return { ok: true, journal: j, ids: ids, skipped: ids.length ? null : 'no_values' };
+  }
+
   /* ---------- миграция kid.log (журнал смены) ---------- */
   var LEGACY = { proc: 'intervention', lab: 'lab' };
   function fromKidLog(kid, journal) {
@@ -5053,7 +5084,7 @@ window.__neoSaveErr = function (err, key) {
     validateEvent: validateEvent, emptyJournal: emptyJournal, append: append, effective: effective, relevantIds: relevantIds,
     journalRevision: journalRevision, stateAt: stateAt, buildDraft: buildDraft, confirm: confirm, docStale: docStale,
     exportDoc: exportDoc, exportDraft: exportDraft, exportFinal: exportFinal, mergeJournals: mergeJournals,
-    correction: correction, cancel: cancel, fromKidLog: fromKidLog, canon: canon
+    correction: correction, cancel: cancel, fromKidLog: fromKidLog, fromExpress: fromExpress, canon: canon
   };
   if (typeof module !== 'undefined' && module.exports) { module.exports = core; return; }
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
@@ -5076,6 +5107,8 @@ window.__neoSaveErr = function (err, key) {
     correct: function (id, data, o) { return commit(function (j) { return correction(j, id, data, o || { now: Date.now() }); }); },
     confirm: function (d, rev, op, o) { return commit(function (j) { return confirm(j, d, rev, op, o || { now: Date.now() }); }); },
     syncMerge: function (incoming) { return commit(function (j) { return { ok: true, journal: mergeJournals(j, incoming) }; }); },
+    recordExpress: function (o) { if (!flagOn()) return { ok: true, ids: [], skipped: 'flag_off' }; return commit(function (j) { return fromExpress(j, o); }); },
+    cancelIds: function (ids, o) { return commit(function (j) { for (var i = 0; i < ids.length; i++) { var r = cancel(j, ids[i], o || { now: Date.now() }); if (!r.ok) return r; j = r.journal; } return { ok: true, journal: j }; }); },
     migrateKid: function (kid) { return commit(function (j) { var r = fromKidLog(kid, j); return { ok: true, journal: r.journal, report: r.report }; }); },
     draft: function (pid, sd, i) { return buildDraft(load(), pid, sd, i, { now: Date.now() }); },
     exportDoc: function (id) { return exportDoc(load(), id); }
