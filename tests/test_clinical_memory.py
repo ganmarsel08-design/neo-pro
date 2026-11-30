@@ -34,6 +34,15 @@ async def start(browser, base, flag=True, j=None, kids=KIDS):
     return page, errs
 
 
+CLIP_JS = """(mode)=>{ window.__clip = 'ПРЕЖНЕЕ СОДЕРЖИМОЕ БУФЕРА';
+  const cb = mode === 'absent' ? undefined : { writeText: (t) => mode === 'resolve' ? (window.__clip = t, Promise.resolve()) : Promise.reject(new DOMException('denied', 'NotAllowedError')) };
+  Object.defineProperty(navigator, 'clipboard', { value: cb, configurable: true }); }"""
+
+
+async def clip(page, mode):
+    await page.evaluate(CLIP_JS, mode)
+
+
 async def docs(page):
     return await page.evaluate("()=>JSON.parse(localStorage.getItem('neo.cm.v1')||'{\"docs\":[]}').docs")
 
@@ -74,8 +83,9 @@ async def test_flow_draft_correct_confirm_export(browser, base):
     assert 'SpO2 95%' in t2 and 'SpO2 93%' not in t2
     ev = await page.evaluate("()=>JSON.parse(localStorage.getItem('neo.cm.v1')).events.filter(e=>e.supersedes==='zt-a-exam')")
     assert len(ev) == 1 and ev[0]['revision'] == 2 and ev[0]['data']['vitals']['spo2']['value'] == 95 and ev[0]['author'] is None
-    # копия до подтверждения — только как черновик
-    await page.click('#cmDraftCopy')
+    # копия до подтверждения — только как черновик (буфер обмена — синтетическая заглушка, разрешённая)
+    await clip(page, 'resolve')
+    await page.click('#cmDraftCopy'); await page.wait_for_selector('#cmCopied')
     assert (await page.evaluate("()=>__neoMemory.ui().lastExport")).startswith('ЧЕРНОВИК')
     # подтвердить; повтор той же операции (двойное нажатие) — тот же документ
     await page.click('#cmConfirm'); await page.wait_for_selector('#cmDoc')
@@ -84,8 +94,9 @@ async def test_flow_draft_correct_confirm_export(browser, base):
     assert dup[0] == dup[1] and dup[2] and dup[3]
     assert len(await docs(page)) == 1
     out = await page.input_value('#cmOut')
-    await page.click('#cmCopy')
+    await page.click('#cmCopy'); await page.wait_for_selector('#cmCopied')
     exp = await page.evaluate("()=>__neoMemory.ui().lastExport")
+    assert exp == await page.evaluate("()=>window.__clip")
     assert exp == out and 'ЧЕРНОВИК' not in exp
     for s in FX['expected']['must_contain_once']: assert exp.count(s) == 1, (s, exp)
     for s in FX['expected']['must_not_contain']: assert s not in exp, (s, exp)
@@ -158,3 +169,37 @@ async def test_missing_data_and_kid_log_migration(browser, base):
     n = await page.evaluate("()=>JSON.parse(localStorage.getItem('neo.cm.v1')).events.length")
     assert n == 1
     assert errs == []
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', ['reject', 'absent'])
+@pytest.mark.parametrize('btn', ['#cmDraftCopy', '#cmCopy'])
+async def test_clipboard_failure_is_not_reported_as_success(browser, base, mode, btn):
+    """Ревью #16: отказ или отсутствие буфера обмена — явная ошибка, ручное копирование, буфер и факт экспорта не меняются."""
+    page, errs = await start(browser, base)
+    await open_slot(page)
+    if btn == '#cmCopy':
+        await page.click('#cmConfirm'); await page.wait_for_selector('#cmDoc')
+    await clip(page, mode)
+    await page.click(btn); await page.wait_for_selector('#cmManual')
+    assert await page.locator('#cmCopied').count() == 0
+    assert 'Не удалось скопировать' in await page.inner_text('#cmMsg')
+    assert await page.evaluate("()=>window.__clip") == 'ПРЕЖНЕЕ СОДЕРЖИМОЕ БУФЕРА'
+    assert await page.evaluate("()=>__neoMemory.ui().lastExport") is None, 'неудачный экспорт не засчитывается'
+    manual = await page.input_value('#cmManual')
+    if btn == '#cmCopy':
+        assert manual == await page.input_value('#cmOut') and 'ЧЕРНОВИК' not in manual
+    else:
+        assert manual.startswith('ЧЕРНОВИК')
+    assert errs == [], errs
+
+
+@pytest.mark.asyncio
+async def test_clipboard_success_after_failure_updates(browser, base):
+    page, errs = await start(browser, base)
+    await open_slot(page)
+    await clip(page, 'reject'); await page.click('#cmDraftCopy'); await page.wait_for_selector('#cmManual')
+    await clip(page, 'resolve'); await page.click('#cmDraftCopy'); await page.wait_for_selector('#cmCopied')
+    assert await page.locator('#cmManual').count() == 0 and (await page.evaluate("()=>window.__clip")).startswith('ЧЕРНОВИК')
+    assert (await page.evaluate("()=>__neoMemory.ui().lastExport")).startswith('ЧЕРНОВИК')

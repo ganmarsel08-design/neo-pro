@@ -24,10 +24,20 @@
   var BED_RE = /^(кувез|койка|бокс|bed|cot)(?=$|[\s\d_#№-])/i;
 
   /* ---------- время ---------- */
+  // Календарная проверка без нормализации: Date.UTC молча превращает 30.02 25:00 в 03.03 01:00 — такие значения отклоняем.
+  function validYMD(y, mo, d) {
+    if (!(y >= 1900 && y <= 2999 && mo >= 1 && mo <= 12 && d >= 1)) return false;
+    var dim = [31, (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0 ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mo - 1];
+    return d <= dim;
+  }
+  function validDate(s) { var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || '')); return !!m && validYMD(+m[1], +m[2], +m[3]); }
   function parseTime(s) {
     var m = ISO_RE.exec(String(s || '')); if (!m) return null;
+    var y = +m[1], mo = +m[2], d = +m[3], h = +m[4], mi = +m[5], se = +(m[6] || 0);
+    if (!validYMD(y, mo, d) || h > 23 || mi > 59 || se > 59) return null;
+    if (!m[7]) { var oh = +m[9], om = +m[10]; if (om > 59 || oh > 14 || (oh === 14 && om > 0) || (m[8] === '-' && oh * 60 + om > 12 * 60)) return null; }   // смещения UTC−12:00…UTC+14:00
     var off = m[7] ? 0 : (m[8] === '-' ? -1 : 1) * (+m[9] * 60 + +m[10]);
-    var ms = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0)) - off * 60000;
+    var ms = Date.UTC(y, mo - 1, d, h, mi, se) - off * 60000;
     return isNaN(ms) ? null : ms;
   }
   var pad = function (x) { return ('0' + x).slice(-2); };
@@ -41,7 +51,7 @@
   /* смена, к которой относится момент: до 08:30 — смена предыдущих суток */
   function shiftOf(ms) { var d = dateStr(ms); return hm(ms) < '08:30' ? dateStr(at(d, '12:00') - 86400000) : d; }
   function interval(shiftDate, i) {
-    var s = SLOTS[i]; if (!s || !/^\d{4}-\d{2}-\d{2}$/.test(shiftDate || '')) return null;
+    var s = SLOTS[i]; if (!s || !validDate(shiftDate)) return null;
     var d0 = i <= 4 ? shiftDate : addDay(shiftDate), d1 = i <= 3 ? shiftDate : addDay(shiftDate);
     return { shift_date: shiftDate, index: i, label: s[0] + '–' + s[1], start: isoLocal(at(d0, s[0])), end: isoLocal(at(d1, s[1])), startMs: at(d0, s[0]), endMs: at(d1, s[1]) };
   }
@@ -412,6 +422,8 @@
       }
     }
     if (UI.msg) body += '<p class="pill warn" id="cmMsg">' + esc(UI.msg) + '</p>';
+    if (UI.copied) body += '<p class="pill" id="cmCopied">' + esc(UI.copied) + '</p>';
+    if (UI.manual) body += '<textarea id="cmManual" class="cm-out" rows="8" readonly>' + esc(UI.manual) + '</textarea>';
     if (UI.doc) {
       var ex = exportDoc(j, UI.doc.doc_id);
       body += '<div class="card cm-doc" id="cmDoc"><p><b>Подтверждено</b> · документ ' + esc(ex.doc_id) + ', версия ' + ex.doc_version + ', ревизия журнала ' + esc(ex.journal_revision) + '</p>' +
@@ -428,10 +440,19 @@
     sh.querySelector('.vbox').innerHTML = html;
   }
   function setPath(o, p, v) { var a = p.split('.'), x = o; for (var i = 0; i < a.length - 1; i++) x = x[a[i]]; if (a[a.length - 1] === 'findings' || a[a.length - 1] === 'mode' || a[a.length - 1] === 'text') x[a[a.length - 1]] = v; else x[a[a.length - 1]].value = v; }
-  function copyText(t) { UI.lastExport = t; try { if (navigator.clipboard) navigator.clipboard.writeText(t).catch(function () { }); } catch (e) { } }
+  // Успех показываем только после выполненного writeText. Нет API или отказ — явная ошибка и текст для ручного копирования;
+  // lastExport (факт экспорта) не обновляется.
+  function copyText(t, okMsg) {
+    UI.manual = null;
+    var fail = function () { UI.copied = null; UI.msg = 'Не удалось скопировать в буфер обмена (нет доступа). Буфер НЕ изменён. Выделите текст ниже и скопируйте вручную.'; UI.manual = t; render(); };
+    var p;
+    try { p = navigator.clipboard && typeof navigator.clipboard.writeText === 'function' ? navigator.clipboard.writeText(t) : null; } catch (e) { p = null; }
+    if (!p || typeof p.then !== 'function') { fail(); return Promise.resolve(false); }
+    return p.then(function () { UI.lastExport = t; UI.copied = okMsg; UI.msg = ''; render(); return true; }, function () { fail(); return false; });
+  }
   function onChange(e) { if (e.target.id === 'cmDate' && e.target.value) { UI.sd = e.target.value; UI.doc = null; UI.msg = ''; render(); } }
   function onClick(e) {
-    var b = e.target.closest('button'); if (!b) return; UI.actions.taps++;
+    var b = e.target.closest('button'); if (!b) return; UI.actions.taps++; UI.copied = null; UI.manual = null;
     if (b.hasAttribute('data-close')) { close(); return; }
     if (b.dataset.slot != null) { UI.slot = +b.dataset.slot; UI.doc = null; UI.msg = ''; UI.fix = null; render(); return; }
     if (b.dataset.fix) { UI.fix = UI.fix === b.dataset.fix ? null : b.dataset.fix; render(); return; }
@@ -455,8 +476,8 @@
       else UI.msg = 'Не подтверждено: ' + (res.errors || [res.error]).join('; ');
       render(); return;
     }
-    if (b.id === 'cmCopy' && UI.doc) { var x = exportDoc(load(), UI.doc.doc_id); if (x.ok) copyText(x.text); b.textContent = '✓ Скопировано'; return; }
-    if (b.id === 'cmDraftCopy' && UI.draft) { copyText(exportDraft(UI.draft).text); b.textContent = '✓ Скопировано как ЧЕРНОВИК'; return; }
+    if (b.id === 'cmCopy' && UI.doc) { var x = exportDoc(load(), UI.doc.doc_id); if (x.ok) copyText(x.text, '✓ Скопировано'); else { UI.msg = 'Экспорт невозможен: ' + (x.error || ''); render(); } return; }
+    if (b.id === 'cmDraftCopy' && UI.draft) { copyText(exportDraft(UI.draft).text, '✓ Скопировано как ЧЕРНОВИК'); return; }
   }
   function openFor(pid) {
     UI = { pid: pid, sd: shiftOf(Date.now()), slot: null, draft: null, doc: null, msg: '', fix: null, lastExport: null, actions: { taps: 0, chars: 0 } };
