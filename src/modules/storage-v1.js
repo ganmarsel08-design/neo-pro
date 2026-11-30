@@ -30,6 +30,35 @@
     var payload = JSON.stringify({ kids: parse(get(P + "kids"), []), del: parse(get(P + "kidsDel"), {}), team: parse(get(P + "team"), null), teamT: parse(get(P + "teamT"), 0) });
     return sha(payload).then(function (sum) { return JSON.stringify({ app: APP, v: VER, saved: new Date().toISOString(), sum: sum, payload: payload }); });
   }
+  /* ---------- шифрование файла копии (Issue #3, P0: незашифрованный экспорт медданных не допускается) ----------
+     AES-GCM 256, ключ из пароля через PBKDF2-SHA256. Внутри — обычная копия v2 с контрольной суммой, поэтому после
+     расшифровки она проходит ту же проверку verify(). Пароль нигде не сохраняется. Неверный пароль и повреждённый
+     файл неразличимы (GCM-тег) — в обоих случаях база не меняется. */
+  var ENC = "neo-pro-enc", ITER = 310000, MINPASS = 8;
+  function b64(u8) { var s = ""; for (var i = 0; i < u8.length; i++) s += String.fromCharCode(u8[i]); return btoa(s); }
+  function ub64(s) { var t = atob(s), u = new Uint8Array(t.length); for (var i = 0; i < t.length; i++) u[i] = t.charCodeAt(i); return u; }
+  function derive(pass, salt, iter) {
+    return crypto.subtle.importKey("raw", new TextEncoder().encode(pass), "PBKDF2", false, ["deriveKey"]).then(function (k) {
+      return crypto.subtle.deriveKey({ name: "PBKDF2", salt: salt, iterations: iter, hash: "SHA-256" }, k, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+    });
+  }
+  function encrypt(text, pass) {
+    if (typeof pass !== "string" || pass.length < MINPASS) return Promise.reject(new Error("weak_password"));
+    var salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+    return derive(pass, salt, ITER).then(function (key) { return crypto.subtle.encrypt({ name: "AES-GCM", iv: iv }, key, new TextEncoder().encode(text)); })
+      .then(function (ct) { return JSON.stringify({ app: APP, enc: ENC, v: 1, kdf: { name: "PBKDF2-SHA256", iter: ITER, salt: b64(salt) }, alg: "AES-GCM-256", iv: b64(iv), ct: b64(new Uint8Array(ct)) }); });
+  }
+  function isEnc(text) { var f = parse(text, null); return !!(f && typeof f === "object" && f.enc === ENC); }
+  function decrypt(text, pass) {
+    var f = parse(text, null);
+    if (!f || f.enc !== ENC || f.v !== 1 || !f.kdf || typeof f.ct !== "string" || typeof f.iv !== "string") return Promise.resolve({ ok: false, reason: "not_encrypted_backup" });
+    if (typeof pass !== "string" || !pass) return Promise.resolve({ ok: false, reason: "password_required" });
+    var iter = +f.kdf.iter; if (!(iter >= 100000 && iter <= 10000000)) return Promise.resolve({ ok: false, reason: "bad_kdf" });
+    try { var salt = ub64(f.kdf.salt), iv = ub64(f.iv), ct = ub64(f.ct); } catch (e) { return Promise.resolve({ ok: false, reason: "wrong_password_or_corrupt" }); }
+    return derive(pass, salt, iter).then(function (key) { return crypto.subtle.decrypt({ name: "AES-GCM", iv: iv }, key, ct); })
+      .then(function (pt) { return { ok: true, text: new TextDecoder().decode(pt) }; }, function () { return { ok: false, reason: "wrong_password_or_corrupt" }; });
+  }
+
   /* Проверка до любых изменений. Возвращает {ok, reason, data, legacy}. */
   function verify(text) {
     var f; try { f = JSON.parse(text); } catch (e) { return Promise.resolve({ ok: false, reason: "truncated_or_not_json" }); }
@@ -161,7 +190,7 @@
     }
   }
 
-  window.__neoStore = { buildBackup: buildBackup, verify: verify, restore: restore, recover: recover, migrate: migrate, merge: merge, dbSha: dbSha, VER: VER };
+  window.__neoStore = { buildBackup: buildBackup, encrypt: encrypt, decrypt: decrypt, isEnc: isEnc, MINPASS: MINPASS, verify: verify, restore: restore, recover: recover, migrate: migrate, merge: merge, dbSha: dbSha, VER: VER };
   try { window.__neoStoreBoot = recover(); } catch (e) { window.__neoStoreBoot = { state: "error" }; }
   try { window.__neoStoreMig = migrate(); } catch (e) { window.__neoStoreMig = { ok: false }; }
 })();

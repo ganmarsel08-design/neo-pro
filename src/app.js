@@ -35613,7 +35613,7 @@
         )
         .concat(
           me() ? "✓ Подключён: " + E(In()) : "Не подключён",
-          '</p></div>\n    <h2>Синхронизация</h2><div class="card" id="cloudBox"></div>\n    <h2>Резервная копия</h2><div class="card"><p class="meta">Без синхронизации дети и записи хранятся только на этом устройстве. Сохраняйте копию в файл, чтобы не потерять данные и перенести на другой телефон.</p>\n      <div class="actions"><button class="btn pro-btn" type="button" id="bkSave">Сохранить в файл</button><label class="btn ghost filebtn">Восстановить из файла<input type="file" id="bkLoad" accept=".json,application/json"></label></div><p id="bkMsg" class="pill info" hidden></p></div>\n    <h2>Доступ</h2><div class="card"><p>Pro активирован на этом телефоне. Код телефона: <b>',
+          '</p></div>\n    <h2>Синхронизация</h2><div class="card" id="cloudBox"></div>\n    <h2>Резервная копия</h2><div class="card"><p class="meta">Без синхронизации дети и записи хранятся только на этом устройстве. Сохраняйте копию в файл, чтобы не потерять данные и перенести на другой телефон.</p>\n      <label class="f"><span>Пароль копии (не меньше 8 символов). Копия шифруется; без пароля её не восстановить — пароль нигде не сохраняется</span><input type="password" id="bkPass" autocomplete="new-password"></label><div class="actions"><button class="btn pro-btn" type="button" id="bkSave">Сохранить в файл</button><label class="btn ghost filebtn">Восстановить из файла<input type="file" id="bkLoad" accept=".json,application/json"></label></div><p id="bkMsg" class="pill info" hidden></p></div>\n    <h2>Доступ</h2><div class="card"><p>Pro активирован на этом телефоне. Код телефона: <b>',
         )
         .concat(
           E(de()),
@@ -35655,24 +35655,45 @@
       });
     (s(),
       P("#bkSave").addEventListener("click", () => {
-        window.__neoStore.buildBackup().then((n) => {
-          let a = document.createElement("a");
-          ((a.href = URL.createObjectURL(new Blob([n], { type: "application/json" }))),
-            (a.download = "neodnevnik-".concat(ae(Date.now()), ".json")),
-            document.body.appendChild(a),
-            a.click(),
-            a.remove());
-        });
+        // незашифрованный файл с медданными не сохраняется (Issue #3, P0)
+        let pass = P("#bkPass").value,
+          c = P("#bkMsg");
+        if (pass.length < window.__neoStore.MINPASS)
+          return ((c.hidden = !1), (c.textContent = "Задайте пароль копии (не меньше 8 символов). Без шифрования копия с медицинскими данными не сохраняется."));
+        window.__neoStore
+          .buildBackup()
+          .then((n) => window.__neoStore.encrypt(n, pass))
+          .then((n) => {
+            let a = document.createElement("a");
+            ((a.href = URL.createObjectURL(new Blob([n], { type: "application/json" }))),
+              (a.download = "neodnevnik-".concat(ae(Date.now()), ".json")),
+              document.body.appendChild(a),
+              a.click(),
+              a.remove(),
+              (c.hidden = !1),
+              (c.textContent = "Копия сохранена в зашифрованном виде. Запомните пароль: без него восстановить её нельзя."));
+          })
+          .catch(() => ((c.hidden = !1), (c.textContent = "Копию сохранить не удалось.")));
       }),
       P("#bkLoad").addEventListener("change", (n) => {
         let a = n.target.files[0],
           msg = (t) => {
             let c = P("#bkMsg");
             ((c.hidden = !1), (c.textContent = t));
-          };
+          },
+          pass = P("#bkPass").value;
+        n.target.value = "";
         a &&
           a
             .text()
+            .then((o) => {
+              if (!window.__neoStore.isEnc(o)) return o;   // старые незашифрованные копии читаются как раньше
+              if (!pass) throw { m: "Файл зашифрован: введите пароль копии в поле выше и выберите файл снова. База не изменена." };
+              return window.__neoStore.decrypt(o, pass).then((d) => {
+                if (!d.ok) throw { m: "Неверный пароль или файл повреждён. База не изменена." };
+                return d.text;
+              });
+            })
             .then((o) => window.__neoStore.verify(o))
             .then((v) => {
               if (!v.ok) return msg("Файл не подходит или повреждён (" + v.reason + "). База не изменена.");
@@ -35686,7 +35707,7 @@
                   msg(t));
               });
             })
-            .catch(() => msg("Файл не подходит. База не изменена."));
+            .catch((e) => msg((e && e.m) || "Файл не подходит. База не изменена."));
       }));
   }
   function Ba() {
