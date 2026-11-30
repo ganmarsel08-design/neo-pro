@@ -100,16 +100,19 @@
   // Единый вход расчёта доз: только строгие конечные положительные числа; масса — ТЕКУЩАЯ, названная врачом (масса при рождении для доз не подставляется);
   // возраст/срок не подставляются нулями — null означает «неизвестно», и режимы, зависящие от них, не выбираются.
   function numS(x) { if (x == null) return null; if (typeof x === 'number') return isFinite(x) && x > 0 ? x : null; var s = String(x).trim(); if (!/^\d+(?:[.,]\d+)?$/.test(s)) return null; var v = parseFloat(s.replace(',', '.')); return isFinite(v) && v > 0 ? v : null; }
-  // Сутки жизни — отдельный валидатор (домен другой, чем у массы): целое ≥ 1, счёт с 1 (день рождения = 1-е сутки, как G0 в app.js).
-  // 0, дробь, отрицательное, текст → null. Введённые врачом сутки, расходящиеся с датой рождения, — конфликт: режим по возрасту не выбирается.
-  function dolS(x) { if (x == null || x === '') return null; var s = String(x).trim(); if (!/^\d{1,3}$/.test(s)) return null; var v = +s; return v >= 1 ? v : null; }
+  // Сутки жизни — отдельный валидатор (домен другой, чем у массы). Счёт С НУЛЯ (решение врача-владельца 30.11.2026):
+  // день рождения = 0-е сутки; врач вводит и видит сутки в этом счёте. Дробь, отрицательное, текст → null.
+  // Введённые сутки, расходящиеся с датой рождения, — конфликт: режим по возрасту не выбирается.
+  // Внутри карточек c.dol остаётся порядковым (= сутки с нуля + 1, как G0 в app.js), чтобы пороги карточек не сдвинулись.
+  function dolS(x) { if (x == null || x === '') return null; var s = String(x).trim(); if (!/^\d{1,3}$/.test(s)) return null; return +s; }
+  function dol0(k, date) { var v = dol(k, date); return v != null ? dolS(v - 1) : null; }
   function base(E) {
     var k = E.kid && E.kid !== '-' ? getKid(E.kid) : null, typedRaw = E.f.dol, hasTyped = typedRaw != null && typedRaw !== '';
-    var typed = hasTyped ? dolS(typedRaw) : null, calc = k ? dolS(dol(k, E.date)) : null, issue = null;
+    var typed = hasTyped ? dolS(typedRaw) : null, calc = k ? dol0(k, E.date) : null, issue = null;
     if (hasTyped && typed == null) issue = 'invalid';
     else if (typed != null && calc != null && typed !== calc) issue = 'conflict';
-    var dl = issue ? null : (typed != null ? typed : calc);
-    return { k: k, ga: k ? numS(k.ga) : null, dol: dl, dolIssue: issue, dolCalc: calc, w: numS(E.f.w), wBasis: numS(E.f.w) ? 'current' : null, wBirth: k ? numS(k.bw) : null, f: E.f, date: E.date };
+    var d0 = issue ? null : (typed != null ? typed : calc);
+    return { k: k, ga: k ? numS(k.ga) : null, dol: d0 != null ? d0 + 1 : null, dol0: d0, dolIssue: issue, dolCalc: calc, w: numS(E.f.w), wBasis: numS(E.f.w) ? 'current' : null, wBirth: k ? numS(k.bw) : null, f: E.f, date: E.date };
   }
   function cctx(E, e) { var d = C().by[e.id]; return d.ctx(e.st, base(E)); }
   function ctext(E, e) {
@@ -188,8 +191,8 @@
     L.push(dmy(E.date) + ' ' + E.slot);
     L.push(vitals(f, inv));
     var hd = [];
-    var d = f.dol != null ? f.dol : (k ? dol(k, E.date) : null);
-    if (d) hd.push(d + '-е сутки жизни'); if (k && k.ga) hd.push('ГВ ' + k.ga + ' нед');
+    var d = f.dol != null ? dolS(f.dol) : (k ? dol0(k, E.date) : null);
+    if (d != null) hd.push(d + '-е сутки жизни'); if (k && k.ga) hd.push('ГВ ' + k.ga + ' нед');
     if (f.w) hd.push('масса ' + f.w + ' г' + (k && num(k.bw) ? ' (при рождении ' + k.bw + ' г)' : ''));
     var p = [];
     if (hd.length) p.push(cap(hd.join(', ')) + '.');
@@ -247,7 +250,7 @@
       '<label class="ex-dpick' + (E.date !== tdy && E.date !== yst ? ' on' : '') + '">📅 <input type="date" id="exDate" value="' + esc(E.date) + '"></label></div>' +
       '<div class="chips ex-mode">' + chip('data-day', '1', '📅 Весь день — все интервалы', E.day) + chip('data-day', '0', 'Один интервал', !E.day) + '</div>' +
       (E.day ? '' : '<div class="chips ex-slots">' + F0.map(function (s) { return chip('data-slot', s, s, s === E.slot); }).join('') + '</div>') +
-      '<p class="meta ex-l">Кто' + (E.auto ? ' <span class="ex-auto">найден по диктовке</span>' : '') + '</p><div class="chips ex-kids">' + kids.map(function (k) { var d = dol(k, E.date); return chip('data-kid', k.id, esc(k.label || 'Ребёнок') + (d ? ' · ' + d + ' сут' : ''), k.id === E.kid); }).join('') + chip('data-kid', '-', 'Без карточки', E.kid === '-') + '</div>' +
+      '<p class="meta ex-l">Кто' + (E.auto ? ' <span class="ex-auto">найден по диктовке</span>' : '') + '</p><div class="chips ex-kids">' + kids.map(function (k) { var d = dol0(k, E.date); return chip('data-kid', k.id, esc(k.label || 'Ребёнок') + (d != null ? ' · ' + d + ' сут' : ''), k.id === E.kid); }).join('') + chip('data-kid', '-', 'Без карточки', E.kid === '-') + '</div>' +
       '<p class="meta ex-l">Говорите, как удобно</p>' +
       '<div class="ex-ta"><textarea id="exText" rows="7" class="ctext" placeholder="Кювез 5, пятые сутки, масса 1080, CPAP, PEEP 6, FiO₂ 25, сатурация 92, ЧСС 156. Живот мягкий, кормление по 4 мл каждые 3 часа, переносит. ЭхоКГ: ОАП 2,1 мм, сброс слева направо, ЛП/Ао 1,6.">' + esc(E.text) + '</textarea>' +
       (SR ? '<button type="button" class="ex-mic" id="exMic" aria-label="Диктовать">🎙</button>' : '') + '</div>' +
@@ -312,7 +315,7 @@
   var MK = { 'самостоятельное дыхание': 'none', 'CPAP': 'niv', 'неинвазивная ИВЛ (NIPPV)': 'niv', 'ИВЛ': 'inv', 'ВЧ ИВЛ': 'inv', 'высокопоточные канюли': 'o2' };
   function fieldHTML(fd) {
     var key = fd[0], v = E.f[key], miss = v == null || v === '';
-    if (key === 'dol' && miss && E.kid !== '-') { var kk = getKid(E.kid); var dd = kk ? dol(kk, E.date) : null; if (dd) { v = dd; miss = false; } }
+    if (key === 'dol' && miss && E.kid !== '-') { var kk = getKid(E.kid); var dd = kk ? dol0(kk, E.date) : null; if (dd != null) { v = dd; miss = false; } }
     if (key === 'w' && miss) miss = false; // масса не обязательна
     if (['pip', 'peep', 'map'].indexOf(key) >= 0 && (E.f.modeK === 'none' || E.f.modeK === 'o2' || !E.f.modeK)) return '';
     if (key === 'rr' && E.f.modeK === 'inv') return '';
@@ -421,7 +424,7 @@
   function cardInner(e) {
     var d = C().by[e.id], b = base(E), c = d.ctx(e.st, b), stt = d.status(c), w = d.world(c), ds = d.doses(c), dis = d.disagree(c) || [];
     var h = '<div class="ex-ph"><h3>' + d.icon + ' ' + esc(d.name) + '</h3><span class="ex-tag ' + stt[0] + '">' + esc(stt[1]) + '</span><button type="button" class="ex-x ex-cdel" data-cdel="' + e.id + '" aria-label="Убрать карточку">✕</button></div>' +
-      '<p class="meta">' + [b.ga ? b.ga + ' нед' : 'срок не указан', b.dol ? b.dol + '-е сутки' : 'сутки не указаны', b.w ? 'масса ' + b.w + ' г' : 'масса не указана'].join(' · ') + '</p>';
+      '<p class="meta">' + [b.ga ? b.ga + ' нед' : 'срок не указан', b.dol0 != null ? b.dol0 + '-е сутки (с 0)' : 'сутки не указаны', b.w ? 'масса ' + b.w + ' г' : 'масса не указана'].join(' · ') + '</p>';
     var nums = d.q.filter(function (q) { return q.t === 'num' || q.t === 'txt'; }), rest = d.q.filter(function (q) { return !(q.t === 'num' || q.t === 'txt'); });
     if (nums.length) h += '<div class="ex-grid">' + nums.map(function (q) { return qHTML(e, q, c); }).join('') + '</div>';
     h += rest.map(function (q) { return qHTML(e, q, c); }).join('');
