@@ -144,3 +144,82 @@ def test_neg_group_without_tests():
 def test_neg_test_without_rule_group():
     def f(c): c['synthetic_tests'].append({'id': 'TEST-G99-01', 'group': 'G99', 'assertion': 'произвольная проверка без правила'})
     assert 'TEST_NO_RULE' in codes(mut(f))
+
+
+# ---- ревью #15: типизированная основа дозы, integrity против readiness, трассировка ----
+OV = vk.load_overlay()
+
+
+def ocodes(c, ov):
+    E, W, _ = vk.validate(c, SCHEMA, PROTO, ov); return sorted({e['code'] for e in E})
+
+
+@pytest.mark.parametrize('newkey', ['dose_mgkg', 'dose_mg_per_g', 'dose', 'valganciclovir_dose_q12h'])
+def test_neg_renamed_dose_key_is_untyped_not_silently_passed(newkey):
+    """Переименование ключа больше не обходит проверку массы: нетипизированное поле — ошибка."""
+    def f(c):
+        dr = c['recommendations'][4]['dose_guard']['dose_rules']; dr[newkey] = dr.pop('valganciclovir_po_mg_kg_q12h')
+    assert 'DOSE_BASIS_UNKNOWN' in codes(mut(f))
+
+
+def test_neg_mass_field_typed_as_fixed_is_mismatch():
+    ov = copy.deepcopy(OV); ov['dose_basis']['G6-ENT-VITD-CEILING']['iron_mg_kg_day'] = {'basis': 'fixed_max_dose', 'unit': 'mg/day'}
+    assert 'DOSE_BASIS_MISMATCH' in ocodes(CONTRACT, ov)
+
+
+def test_neg_unknown_basis_value():
+    ov = copy.deepcopy(OV); ov['dose_basis']['G8-ROP-RANIBIZUMAB-CAP']['max_injections_6m'] = {'basis': 'whatever', 'unit': 'n'}
+    assert 'DOSE_BASIS_UNKNOWN' in ocodes(CONTRACT, ov)
+
+
+def test_neg_mass_basis_requires_measured_weight_even_without_kg_in_name():
+    """Основа из типизации: поле без «kg» в имени, типизированное как доза на массу, требует массу и время измерения."""
+    def f(c):
+        r = c['recommendations'][5]; r['dose_guard']['required_inputs'] = ['ga_weeks']   # ROP: нет массы
+    ov = copy.deepcopy(OV); ov['dose_basis']['G8-ROP-RANIBIZUMAB-CAP']['max_injections_6m'] = {'basis': 'mass_based_dose', 'unit': 'mg/kg'}
+    assert {'DOSE_NO_WEIGHT', 'DOSE_NO_WEIGHT_TIME'} <= set(ocodes(mut(f), ov))
+
+
+def test_neg_overlay_types_missing_field():
+    ov = copy.deepcopy(OV); ov['dose_basis']['G10-HA-CKRT-SCAVENGERS']['ghost_field'] = {'basis': 'lab_threshold', 'unit': 'umol/L'}
+    assert 'DOSE_BASIS_STALE' in ocodes(CONTRACT, ov)
+
+
+def test_changed_defect_does_not_inherit_acknowledgement(tmp_path):
+    """Подтверждение привязано к коду, месту и тексту: изменённый дефект при том же code/where — новая ошибка."""
+    b = json.load(open(BASE, encoding='utf-8')); b[0]['message'] = b[0]['message'].replace('ganciclovir_iv_mg_kg_q12h', 'другое_поле')
+    p = tmp_path / 'kf.json'; p.write_text(json.dumps(b, ensure_ascii=False), encoding='utf-8')
+    rep = vk.run(ROOT / 'knowledge/audit-v3-v4.contract.json', ROOT / 'knowledge/knowledge-contract-v1.schema.json', PROTO, p)
+    assert [e['code'] for e in rep['errors']] == ['DOSE_NO_WEIGHT_TIME'] and rep['acknowledged'] == [] and len(rep['stale_baseline']) == 1
+    assert vk.exit_code(rep, 'integrity') == 1
+
+
+def test_integrity_passes_but_readiness_fails_on_original():
+    py = sys.executable
+    r1 = subprocess.run([py, 'tools/validate_knowledge.py'], cwd=ROOT, capture_output=True, text=True)
+    r2 = subprocess.run([py, 'tools/validate_knowledge.py', '--readiness'], cwd=ROOT, capture_output=True, text=True)
+    assert r1.returncode == 0, r1.stdout[-2000:] + r1.stderr
+    assert r2.returncode == 1, 'клиническая готовность не может быть зелёной при известном дефекте и неполном пакете'
+    rep = json.loads(r1.stdout)
+    assert rep['readiness']['status'] == 'incomplete'
+    b = {x['code'] for x in json.loads(r2.stdout)['readiness']['blockers']}
+    assert {'SAFETY_DOSE_NO_WEIGHT_TIME', 'SCENARIOS_INCOMPLETE', 'CONFLICTS_UNRESOLVED', 'TRACE_UNRESOLVED', 'NOT_APPROVED', 'OVERLAY_REQUIREMENT_NOT_IN_SOURCE'} <= b, b
+
+
+def test_trace_map_explicit_and_unresolved_listed():
+    rep = vk.run(ROOT / 'knowledge/audit-v3-v4.contract.json', ROOT / 'knowledge/knowledge-contract-v1.schema.json', PROTO, BASE)
+    unres = sorted(w['where'] for w in rep['warnings'] if w['code'] == 'TEST_MAP_UNRESOLVED')
+    assert unres == ['TEST-G7-03', 'TEST-G8-02', 'TEST-G8-05', 'TEST-G9-03'], unres
+    assert set(OV['test_map']) == {t['id'] for t in CONTRACT['synthetic_tests']}
+
+
+def test_neg_test_without_mapping():
+    ov = copy.deepcopy(OV); del ov['test_map']['TEST-G6-02']
+    assert 'TEST_UNMAPPED' in ocodes(CONTRACT, ov)
+
+
+def test_neg_mapping_to_other_group_or_foreign_conflict():
+    ov = copy.deepcopy(OV); ov['test_map']['TEST-G6-02'] = {'status': 'mapped', 'recommendation_id': 'G7-VKDB-ELBW-DOSE'}
+    assert 'TEST_MAP_UNKNOWN' in ocodes(CONTRACT, ov)
+    ov = copy.deepcopy(OV); ov['test_map']['TEST-G6-01']['conflict_id'] = 'G6-RES-01'
+    assert 'TEST_MAP_UNKNOWN' in ocodes(CONTRACT, ov)

@@ -1,9 +1,17 @@
 """Защита расчёта доз (замечание ChatGPT, Issue #3, P0): масса — только текущая, строго числовая; возраст/срок не подставляются.
 Синтетические данные. Первоисточники и 29 КП не менялись."""
-import pytest
+import re, pytest
 from harness import open_app, kid
 
 pytestmark = pytest.mark.asyncio
+
+# Рассчитанная доза в обычном тексте: абсолютное количество (мг, мкг, г, мл, ЕД) или скорость (…/ч), но не «на кг».
+# Ревью #12: прежняя проверка искала HTML <b>…мг</b> в простом тексте и пропускала бы утечку.
+_AMT = re.compile(r'(?<![\d.,])\d+(?:[.,]\d+)?\s*(?:мкг|мг|г|мл|ЕД|ед)(?:\s*/\s*ч)?(?![а-яА-Я])(?!\s*/\s*(?:кг|л|дл|сут))', re.I)
+
+
+def computed_doses(text):
+    return _AMT.findall(re.sub(r'<[^>]+>', '', text or ''))
 K = [kid('r1', 'Ахметов', bd='2026-11-20', ga='32', bw='1500')]
 
 
@@ -52,11 +60,12 @@ async def test_unknown_dol_does_not_pick_age_regimen(browser, base):
 
 
 async def test_known_dol_selects_branch(browser, base):
-    page, errs, _ = await open_app(browser, base, K, now=(2026, 11, 27, 10, 0))
-    r = await doses_for(page, {'w': '1500', 'dol': 3})
+    # ребёнок без даты рождения: сутки — только введённые врачом (с датой рождения 20.11 введённые 3/9 были бы конфликтом)
+    page, errs, _ = await open_app(browser, base, [kid('r5', 'Синтетова', bd='', ga='32', bw='1500')], now=(2026, 11, 27, 10, 0))
+    r = await doses_for(page, {'w': '1500', 'dol': 3}, kid_id='r5')
     amp = [x for x in r['doses'] if x['n'] == 'Ампициллин'][0]
     assert '25–50 мг/кг каждые 12 ч' in amp['t']
-    r = await doses_for(page, {'w': '1500', 'dol': 9})
+    r = await doses_for(page, {'w': '1500', 'dol': 9}, kid_id='r5')
     amp = [x for x in r['doses'] if x['n'] == 'Ампициллин'][0]
     assert '50 мг/кг каждые 8 ч' in amp['t']
 
@@ -80,4 +89,64 @@ async def test_all_cards_no_doses_on_bad_weight(browser, base, cid, w):
       return {w:c.w, ds:ds, text:X.ctext(E,e)};
     }""", [w, cid])
     assert r['w'] is None and not r['ds'], r
-    assert not __import__('re').search(r'<b>[\d.,]+ мг', r['text'] or ''), r['text']
+    assert computed_doses(r['text']) == [], (computed_doses(r['text']), r['text'])
+
+
+
+# ---------- ревью #12: сутки жизни — отдельный валидатор, область применения, чувствительность проверки ----------
+def test_computed_doses_detector_catches_leaks():
+    """Искусственная утечка в тестовой строке: детектор обязан её найти; дозы «на кг» и лабораторные единицы — нет."""
+    leaks = ['бензилпенициллин 25 мг/кг (37,5 мг) каждые 12 ч', 'гентамицин 7.5 мг', 'кофеин 30 мкг', 'инфузия 1,2 мл/ч',
+             'инсулин 0,05 ЕД', '<b>12 мг</b>', 'NaCl 15 мл']
+    for t in leaks: assert computed_doses(t), t
+    for t in ['25 мг/кг каждые 12 ч', '5 мг/кг, вторая доза через 36 ч', 'СРБ 12 мг/л', 'глюкоза 2,1 ммоль/л', 'препараты, дозы и кратность — ___']:
+        assert computed_doses(t) == [], t
+
+
+async def test_detector_sees_real_doses_with_valid_weight(browser, base):
+    """Та же проверка на настоящем тексте карточки с валидной массой находит дозы — значит, на невалидной массе она не слепа."""
+    page, errs, _ = await open_app(browser, base, K, now=(2026, 11, 27, 10, 0))
+    r = await doses_for(page, {'w': '1500', 'dol': 8})
+    assert computed_doses(r['text']), r['text']
+
+
+async def test_dol_validator_domain(browser, base):
+    page, errs, _ = await open_app(browser, base, K, now=(2026, 11, 27, 10, 0))
+    got = await page.evaluate("""()=>[0,'0',1,'1',7,8,28,29,'5.5',5.5,-1,'-1','abc',null,'',' 9 '].map(v=>window.__neoExpress.dolS(v))""")
+    assert got == [None, None, 1, 1, 7, 8, 28, 29, None, None, None, None, None, None, None, 9], got
+
+
+@pytest.mark.parametrize('dol,expect', [(1, '25–50 мг/кг каждые 12 ч'), (7, '25–50 мг/кг каждые 12 ч'), (8, '50 мг/кг каждые 8 ч'), (28, '50 мг/кг каждые 8 ч')])
+async def test_sep_ampicillin_boundaries(browser, base, dol, expect):
+    # bd 2026-11-20, дата 2026-11-27 → 8-е сутки по дате рождения; берём ребёнка без даты рождения, чтобы проверить введённые сутки
+    page, errs, _ = await open_app(browser, base, [kid('r4', 'Синтетов', bd='', ga='32', bw='1500')], now=(2026, 11, 27, 10, 0))
+    r = await doses_for(page, {'w': '1500', 'dol': dol}, kid_id='r4')
+    amp = [x for x in r['doses'] if x['n'] == 'Ампициллин'][0]
+    assert r['dol'] == dol and expect in amp['t'], amp
+
+
+@pytest.mark.parametrize('dol', [29, 45, '5.5', 0, -3, 'abc'])
+async def test_sep_out_of_scope_or_bad_dol_no_regimen(browser, base, dol):
+    page, errs, _ = await open_app(browser, base, [kid('r4', 'Синтетов', bd='', ga='32', bw='1500')], now=(2026, 11, 27, 10, 0))
+    r = await doses_for(page, {'w': '1500', 'dol': dol}, kid_id='r4')
+    names = {x['n']: x for x in r['doses']}
+    amp = names['Ампициллин']
+    assert 'мг/кг' not in amp['t'] and computed_doses(amp['t']) == [], amp
+    assert amp.get('note') in ('вне области применения', 'нужны сутки жизни'), amp
+    if isinstance(dol, int) and dol > 28:
+        assert r['dol'] == dol and 'вне области' in amp['t']
+    else:
+        assert r['dol'] is None and 'введены неверно' in amp['t'], amp
+        g = names['Гентамицин (КР РФ, по сроку)']
+        assert 'мг/кг' not in g['t'], g
+
+
+async def test_typed_dol_conflicting_with_birth_date(browser, base):
+    """bd 2026-11-20, дата 27.11 → 8-е сутки; врач ввёл 3 — конфликт, режим по возрасту не выбирается."""
+    page, errs, _ = await open_app(browser, base, K, now=(2026, 11, 27, 10, 0))
+    r = await doses_for(page, {'w': '1500', 'dol': 3})
+    assert r['dol'] is None, r
+    amp = [x for x in r['doses'] if x['n'] == 'Ампициллин'][0]
+    assert 'не совпадают с датой рождения (8-е сутки)' in amp['t'] and 'мг/кг' not in amp['t'], amp
+    r = await doses_for(page, {'w': '1500', 'dol': 8})
+    assert r['dol'] == 8

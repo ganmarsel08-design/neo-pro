@@ -100,9 +100,16 @@
   // Единый вход расчёта доз: только строгие конечные положительные числа; масса — ТЕКУЩАЯ, названная врачом (масса при рождении для доз не подставляется);
   // возраст/срок не подставляются нулями — null означает «неизвестно», и режимы, зависящие от них, не выбираются.
   function numS(x) { if (x == null) return null; if (typeof x === 'number') return isFinite(x) && x > 0 ? x : null; var s = String(x).trim(); if (!/^\d+(?:[.,]\d+)?$/.test(s)) return null; var v = parseFloat(s.replace(',', '.')); return isFinite(v) && v > 0 ? v : null; }
+  // Сутки жизни — отдельный валидатор (домен другой, чем у массы): целое ≥ 1, счёт с 1 (день рождения = 1-е сутки, как G0 в app.js).
+  // 0, дробь, отрицательное, текст → null. Введённые врачом сутки, расходящиеся с датой рождения, — конфликт: режим по возрасту не выбирается.
+  function dolS(x) { if (x == null || x === '') return null; var s = String(x).trim(); if (!/^\d{1,3}$/.test(s)) return null; var v = +s; return v >= 1 ? v : null; }
   function base(E) {
-    var k = E.kid && E.kid !== '-' ? getKid(E.kid) : null, dl = E.f.dol != null ? numS(E.f.dol) : (k ? dol(k, E.date) : null);
-    return { k: k, ga: k ? numS(k.ga) : null, dol: dl != null && isFinite(dl) && dl >= 0 ? dl : null, w: numS(E.f.w), wBasis: numS(E.f.w) ? 'current' : null, wBirth: k ? numS(k.bw) : null, f: E.f, date: E.date };
+    var k = E.kid && E.kid !== '-' ? getKid(E.kid) : null, typedRaw = E.f.dol, hasTyped = typedRaw != null && typedRaw !== '';
+    var typed = hasTyped ? dolS(typedRaw) : null, calc = k ? dolS(dol(k, E.date)) : null, issue = null;
+    if (hasTyped && typed == null) issue = 'invalid';
+    else if (typed != null && calc != null && typed !== calc) issue = 'conflict';
+    var dl = issue ? null : (typed != null ? typed : calc);
+    return { k: k, ga: k ? numS(k.ga) : null, dol: dl, dolIssue: issue, dolCalc: calc, w: numS(E.f.w), wBasis: numS(E.f.w) ? 'current' : null, wBirth: k ? numS(k.bw) : null, f: E.f, date: E.date };
   }
   function cctx(E, e) { var d = C().by[e.id]; return d.ctx(e.st, base(E)); }
   function ctext(E, e) {
@@ -599,5 +606,5 @@
   new MutationObserver(function () { clearTimeout(tick._t); tick._t = setTimeout(tick, 90); }).observe(document.body, { childList: true, subtree: true });
   window.addEventListener('hashchange', function () { setTimeout(tick, 160); });
   setTimeout(tick, 700);
-  window.__neoExpress = { open: open, parse: parse, build: build, cctx: cctx, ctext: ctext, state: function () { return E; }, events: eventPhrases };
+  window.__neoExpress = { dolS: dolS, open: open, parse: parse, build: build, cctx: cctx, ctext: ctext, state: function () { return E; }, events: eventPhrases };
 })();
