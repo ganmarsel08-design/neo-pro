@@ -1,0 +1,74 @@
+{
+  "_note": "Синтетический сценарий бенчмарка Zero Typing (Issue #3). Все имена и значения выдуманы. Это спецификация сценария и вход автоматического прогона безопасности, а НЕ результат измерения на людях.",
+  "version": 1,
+  "shift_date": "2026-11-29",
+  "interval_index": 4,
+  "interval_label": "21:00–00:00",
+  "now": "2026-11-30T00:40:00+05:00",
+  "patients": [
+    { "id": "pt-syn-a", "label": "Синтетик А", "bd": "2026-11-20", "ga": "31", "bw": "1650" },
+    { "id": "pt-syn-b", "label": "Синтетик Б", "bd": "2026-11-22", "ga": "34", "bw": "2100" }
+  ],
+  "events": [
+    {
+      "event_id": "zt-a-exam", "patient_id": "pt-syn-a", "event_time": "2026-11-29T21:20:00+05:00", "recorded_at": "2026-11-29T21:24:00+05:00",
+      "source": "dictation", "author": null, "status": "confirmed", "type": "exam",
+      "data": { "findings": "Состояние тяжёлое, стабильное. Кожа розовая, микроциркуляция удовлетворительная. Дыхание проводится с обеих сторон", "vitals": { "hr": { "value": 152, "unit": "/мин" }, "spo2": { "value": 93, "unit": "%" } } },
+      "supersedes": null, "revision": 1
+    },
+    {
+      "event_id": "zt-a-support", "patient_id": "pt-syn-a", "event_time": "2026-11-29T22:10:00+05:00", "recorded_at": "2026-11-29T22:11:00+05:00",
+      "source": "manual", "author": null, "status": "confirmed", "type": "support_change",
+      "data": { "mode": "CPAP", "params": { "fio2": { "value": 25, "unit": "%" }, "peep": { "value": 6, "unit": "см вод.ст." } } },
+      "supersedes": null, "revision": 1
+    },
+    {
+      "event_id": "zt-a-plan", "patient_id": "pt-syn-a", "event_time": "2026-11-29T21:05:00+05:00", "recorded_at": "2026-11-29T21:06:00+05:00",
+      "source": "manual", "author": null, "status": "confirmed", "type": "feeding_plan",
+      "data": { "volume": { "value": 15, "unit": "мл" }, "every_h": 3, "route": "через зонд", "formula": "грудное молоко" },
+      "supersedes": null, "revision": 1
+    },
+    {
+      "event_id": "zt-a-given", "patient_id": "pt-syn-a", "event_time": "2026-11-29T21:00:00+05:00", "recorded_at": "2026-11-29T21:02:00+05:00",
+      "source": "nurse_qr", "author": null, "status": "confirmed", "type": "feeding_given",
+      "data": { "volume": { "value": 12, "unit": "мл" }, "route": "через зонд", "formula": "грудное молоко" },
+      "supersedes": null, "revision": 1
+    },
+    {
+      "event_id": "zt-b-event", "patient_id": "pt-syn-b", "event_time": "2026-11-29T21:40:00+05:00", "recorded_at": "2026-11-29T21:41:00+05:00",
+      "source": "dictation", "author": null, "status": "confirmed", "type": "intervention",
+      "data": { "text": "Санация трахеобронхиального дерева, мокрота слизистая 0,4 мл" },
+      "supersedes": null, "revision": 1
+    },
+    {
+      "event_id": "zt-a-late", "patient_id": "pt-syn-a", "event_time": "2026-11-29T23:55:00+05:00", "recorded_at": "2026-11-30T00:25:00+05:00",
+      "source": "manual", "author": null, "status": "confirmed", "type": "intervention",
+      "data": { "text": "Переустановлен желудочный зонд, положение проверено аспиратом" },
+      "supersedes": null, "revision": 1
+    }
+  ],
+  "correction": {
+    "event_id": "zt-a-exam",
+    "path": "vitals.spo2",
+    "from": 93,
+    "to": 95,
+    "correction_event_id": "zt-a-exam-r2",
+    "recorded_at": "2026-11-30T00:35:00+05:00"
+  },
+  "expected": {
+    "interval_of": {
+      "zt-a-exam": "21:00–00:00",
+      "zt-a-support": "21:00–00:00",
+      "zt-a-plan": "21:00–00:00",
+      "zt-a-given": "21:00–00:00",
+      "zt-b-event": "21:00–00:00",
+      "zt-a-late": "21:00–00:00"
+    },
+    "draft_source_event_ids_after_correction": ["zt-a-exam-r2", "zt-a-support", "zt-a-plan", "zt-a-given", "zt-a-late"],
+    "must_contain_once": ["SpO2 95%", "ЧСС 152/мин", "CPAP, FiO2 25%, PEEP 6 см вод.ст.", "грудное молоко 15 мл каждые 3 ч", "грудное молоко 12 мл, через зонд", "переустановлен желудочный зонд"],
+    "must_not_contain": ["SpO2 93%", "Санация", "мокрота", "Синтетик Б", "Итого введено по записям: 15", "Итого введено по записям: 27"],
+    "missing_must_include": ["ЧД", "t°"],
+    "given_ml_total": 12,
+    "plan_ml": 15
+  }
+}

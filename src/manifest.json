@@ -128,6 +128,16 @@
   "text": "\n"
  },
  {
+  "file": "src/modules/clinical-memory.js",
+  "type": "script",
+  "attrs": "id=\"clinical-memory\"",
+  "minify": false
+ },
+ {
+  "type": "text",
+  "text": "\n"
+ },
+ {
   "file": "src/modules/aig-import.js",
   "type": "script",
   "attrs": "id=\"aig-import\"",
