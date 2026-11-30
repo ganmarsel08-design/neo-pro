@@ -6,6 +6,7 @@
 (function () {
   var APP = "neo-pro", VER = 2, P = "neo.";
   var DATA = ["kids", "kidsDel", "team", "teamT"];            // ключи базы (без префикса)
+  var TX = DATA.concat(["conflicts"]);                         // ключи, которые восстановление меняет одной транзакцией (конфликты — часть базы)
   var J = P + "restore.journal", SNAP = P + "restore.snap", STAGE = P + "restore.stage", LAST = P + "bak.last", CONF = P + "conflicts";
 
   var ls = function () { return window.localStorage; };
@@ -20,7 +21,7 @@
       return Array.prototype.map.call(new Uint8Array(b), function (x) { return ("0" + x.toString(16)).slice(-2); }).join("");
     });
   }
-  function snapshotRaw() { var o = {}; DATA.forEach(function (k) { var v = get(P + k); if (v !== null) o[k] = v; }); return o; }    // сырые строки, как лежат
+  function snapshotRaw() { var o = {}; TX.forEach(function (k) { var v = get(P + k); if (v !== null) o[k] = v; }); return o; }    // сырые строки, как лежат
   function dbString() { return JSON.stringify(snapshotRaw()); }
   function dbSha() { return sha(dbString()); }
 
@@ -51,44 +52,51 @@
   /* ---------- слияние ---------- */
   function same(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
   function mergeList(local, incoming, kind, kid, rep) {
-    var out = (local || []).slice(), idx = {}; out.forEach(function (x) { if (x && x.id) idx[x.id] = x; });
+    var out = (local || []).slice(), idx = new Map(); out.forEach(function (x) { if (x && x.id) idx.set(String(x.id), x); });   // Map: id «__proto__»/«constructor» — обычный ключ
     (incoming || []).forEach(function (x) {
       if (!x || !x.id) { out.push(x); return; }
-      var ex = idx[x.id];
-      if (!ex) { out.push(x); idx[x.id] = x; rep.events++; return; }
+      var ex = idx.get(String(x.id));
+      if (!ex) { out.push(x); idx.set(String(x.id), x); rep.events++; return; }
       if (same(ex, x)) { rep.skipped++; return; }
       rep.conflicts.push({ kind: kind, kid: kid, id: x.id, local: ex, incoming: x });   // местное не перезаписываем
     });
     return out;
   }
   function merge(localKids, incoming) {
-    var rep = { added: 0, events: 0, skipped: 0, conflicts: [], bedClash: [] }, out = (localKids || []).slice(), byId = {};
-    out.forEach(function (k) { byId[k.id] = k; });
+    var rep = { added: 0, events: 0, skipped: 0, conflicts: [], bedClash: [] }, out = (localKids || []).slice(), byId = new Map();
+    out.forEach(function (k) { byId.set(String(k.id), k); });
     (incoming || []).forEach(function (k) {
-      var ex = byId[k.id];
+      var ex = byId.get(String(k.id));
       if (!ex) {
         var clash = out.filter(function (o) { return o.label && k.label && o.label === k.label; })[0];
         if (clash) rep.bedClash.push({ incoming: k.id, local: clash.id, label: k.label });   // койка занята другим пациентом — не сливаем
-        out.push(k); byId[k.id] = k; rep.added++; return;
+        out.push(k); byId.set(String(k.id), k); rep.added++; return;
       }
       var m = Object.assign({}, ex);
       ["log", "fluid"].forEach(function (f) { if ((k[f] || []).length) m[f] = mergeList(ex[f], k[f], f, k.id, rep); });
-      out[out.indexOf(ex)] = m; byId[k.id] = m;
+      out[out.indexOf(ex)] = m; byId.set(String(k.id), m);
     });
     return { kids: out, rep: rep };
   }
 
   /* ---------- восстановление ---------- */
-  function applyDb(raw) { DATA.forEach(function (k) { var cur = get(P + k); if (raw[k] === undefined) { if (cur !== null) del(P + k); } else if (cur !== raw[k]) set(P + k, raw[k]); }); }   // пишем только изменившиеся ключи: откат при quota не требует записи
+  function own(o, k, v) { Object.defineProperty(o, k, { value: v, enumerable: true, writable: true, configurable: true }); }   // ключ «__proto__» — собственное поле, не прототип
+  function applyDb(raw) { TX.forEach(function (k) { var cur = get(P + k); if (raw[k] === undefined) { if (cur !== null) del(P + k); } else if (cur !== raw[k]) set(P + k, raw[k]); }); }   // пишем только изменившиеся ключи: откат при quota не требует записи
   function restore(data) {
     var before, plan;
     return dbSha().then(function (h) {
       before = h;
       var raw = snapshotRaw(), m = merge(parse(raw.kids, []), data.kids), del0 = parse(raw.kidsDel, {}), next = Object.assign({}, raw);
       next.kids = JSON.stringify(m.kids);
-      var d2 = Object.assign({}, del0); Object.keys(data.del || {}).forEach(function (k) { d2[k] = Math.max(d2[k] || 0, data.del[k]); });
+      var d2 = {}; Object.keys(del0 || {}).forEach(function (k) { own(d2, k, del0[k]); });
+      Object.keys(data.del || {}).forEach(function (k) { own(d2, k, Math.max(Object.prototype.hasOwnProperty.call(d2, k) ? d2[k] : 0, data.del[k])); });
       next.kidsDel = JSON.stringify(d2);
       if (data.team && !(parse(raw.team, null) || {}).me) { next.team = JSON.stringify(data.team); next.teamT = JSON.stringify(data.teamT || 0); }
+      if (m.rep.conflicts.length) {                                    // конфликты пишутся в той же транзакции: нет записи — нет ok
+        var cl = parse(raw.conflicts, []), seen = new Set(cl.map(function (c) { return JSON.stringify(c); }));
+        m.rep.conflicts.forEach(function (c) { var j = JSON.stringify(c); if (!seen.has(j)) { seen.add(j); cl.push(c); } });   // повторный импорт не дублирует
+        var cs = JSON.stringify(cl); if (cs !== raw.conflicts) next.conflicts = cs;
+      }
       plan = { raw: raw, next: next, rep: m.rep };
       set(SNAP, JSON.stringify(raw));                                  // 1. снимок текущей базы
       step("after-snapshot");
@@ -110,7 +118,6 @@
       step("after-verify");
       try { set(LAST, JSON.stringify(plan.raw)); } catch (e) { }       // копия «до восстановления» (если есть место)
       del(STAGE); del(SNAP); del(J);
-      if (plan.rep.conflicts.length) { try { set(CONF, JSON.stringify((parse(get(CONF), [])).concat(plan.rep.conflicts))); } catch (e) { } }
       return { ok: true, rep: plan.rep, before: before, after: after };
     }).catch(function (e) {
       if (e && e.crash) throw e;                                       // «обрыв процесса»: откат сделает recover() после перезапуска
@@ -133,13 +140,25 @@
   function migrate() {
     var cur = get(P + "schema"); if (cur === String(VER)) return { ok: true, already: true };
     var raw = get(P + "kids"), kids = parse(raw, []);
+    var COPY = P + "mig.v1copy", changed = false;
     try {
-      if (raw !== null) set(P + "mig.v1copy", raw);                    // страховочная копия старых данных (не удаляется)
+      // страховочная копия исходных данных: пишется один раз и больше НИКОГДА не перезаписывается (повтор после сбоя не затрёт оригинал)
+      if (raw !== null && get(COPY) === null) set(COPY, raw);
+      step("mig-after-copy");
       var out = kids.map(function (k) { return k.pid ? k : Object.assign({}, k, { pid: k.id }); });
-      if (!same(out, kids)) set(P + "kids", JSON.stringify(out));
+      changed = !same(out, kids);
+      if (changed) set(P + "kids", JSON.stringify(out));
+      step("mig-after-kids");
       set(P + "schema", String(VER));                                  // успех — только после проверенной записи
       return { ok: true, migrated: kids.length };
-    } catch (e) { return { ok: false, reason: String(e && e.message || e) }; }   // база не тронута, повтор безопасен
+    } catch (e) {
+      if (e && e.crash) throw e;
+      // сбой после записи neo.kids: возвращаем базу к исходной строке, чтобы ok:false действительно означало «база не тронута»
+      if (changed && get(P + "kids") !== raw) {
+        try { set(P + "kids", raw); } catch (x) { return { ok: false, reason: String(e && e.message || e), dirty: true }; }
+      }
+      return { ok: false, reason: String(e && e.message || e) };
+    }
   }
 
   window.__neoStore = { buildBackup: buildBackup, verify: verify, restore: restore, recover: recover, migrate: migrate, merge: merge, dbSha: dbSha, VER: VER };
