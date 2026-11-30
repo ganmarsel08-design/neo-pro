@@ -4,7 +4,7 @@ from harness import open_app, kid
 
 pytestmark = pytest.mark.asyncio
 KIDS = [kid('k1', 'Кювез 5 Сидоров', bd='2026-11-21', ga='25', bw='780')]
-TXT = 'Сидоров, пятые сутки, CPAP PEEP 6 FiO2 25, сатурация 92, ЧСС 156. Живот мягкий.'
+TXT = 'Сидоров, пятые сутки, CPAP PEEP 6 FiO2 25, сатурация 92, ЧСС 156. Живот мягкий, кормление по 4 мл каждые 3 часа через зонд.'
 
 
 async def save_interval(page, flag=True, slot=None):
@@ -25,7 +25,9 @@ async def test_current_interval_creates_confirmed_events(browser, base):
     await save_interval(page)
     ev = await events(page)
     types = sorted(e['type'] for e in ev)
-    assert types == ['support_change', 'vitals'], ev
+    assert types == ['feeding_plan', 'support_change', 'vitals'], ev
+    fp = [e for e in ev if e['type'] == 'feeding_plan'][0]['data']
+    assert fp['volume'] == {'value': 4, 'unit': 'мл'} and fp['every_h'] == 3 and fp['route'] == 'зонд', fp
     v = [e for e in ev if e['type'] == 'vitals'][0]
     assert v['patient_id'] == 'k1' and v['status'] == 'confirmed' and v['author'] is None and v['source'] == 'dictation'
     assert v['data']['vitals']['spo2'] == {'value': 92, 'unit': '%'} and v['data']['vitals']['hr'] == {'value': 156, 'unit': '/мин'}
@@ -52,7 +54,7 @@ async def test_undo_cancels_events_by_new_versions(browser, base):
     await save_interval(page)
     await page.click('.vundo.ex button'); await page.wait_for_timeout(200)
     ev = await events(page)
-    assert len(ev) == 4 and sum(1 for e in ev if e['status'] == 'cancelled') == 2, ev
+    assert len(ev) == 6 and sum(1 for e in ev if e['status'] == 'cancelled') == 3, ev
     live = await page.evaluate("()=>__neoMemory.effective(JSON.parse(localStorage.getItem('neo.cm.v1')), 'k1').events")
     assert live == []
     assert not errs, errs

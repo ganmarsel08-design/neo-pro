@@ -5030,8 +5030,8 @@ window.__neoSaveErr = function (err, key) {
      Структурные значения, которые врач продиктовал/ввёл в ЭТОМ сеансе и сохранил кнопкой «Записать», становятся
      подтверждёнными событиями. Время не выдумывается: событие создаётся, только если момент сохранения лежит внутри
      выбранного интервала (тогда event_time = момент сохранения, «на момент записи»). Ретроспективная запись (прошлый
-     интервал, «весь день») — без событий, с причиной. Питание не переносится: в экспресс-форме план и введённый объём
-     не различаются явно. Пустое — не событие; число должно быть конечным и > 0. */
+     интервал, «весь день») — без событий, с причиной. Кормление переносится только как назначение (feeding_plan):
+     факт введения (feeding_given) из экспресс-формы не создаётся никогда. Пустое — не событие; число должно быть конечным и > 0. */
   function posNum(x) { if (x == null || x === '') return null; var v = typeof x === 'number' ? x : parseFloat(String(x).trim().replace(',', '.')); return isFinite(v) && v > 0 && /^\s*\d+(?:[.,]\d+)?\s*$/.test(String(x)) ? v : null; }
   function fromExpress(journal, o) {
     o = o || {}; var j = journal || emptyJournal();
@@ -5047,6 +5047,16 @@ window.__neoSaveErr = function (err, key) {
       var par = {}, pm = { fio2: '%', peep: 'см вод.ст.', pip: 'см вод.ст.' };
       Object.keys(pm).forEach(function (k) { var v = posNum(f[k]); if (v != null) par[k] = { value: v, unit: pm[k] }; });
       var d = { mode: f.mode.trim() }; if (Object.keys(par).length) d.params = par; evs.push(base('support_change', d));
+    }
+    // кормление из экспресс-формы — это НАЗНАЧЕНИЕ (объём на кормление и кратность), а не факт введения: только feeding_plan.
+    // Кратность не подставляется по умолчанию; нарастание объёма не переносится (это расписание, не одно значение).
+    var vol = posNum(f.feed);
+    if (vol != null) {
+      var fp = { volume: { value: vol, unit: 'мл' } }, q = posNum(f.feedQ);
+      if (q != null) fp.every_h = q;
+      if (f.feedRt === 'зонд') fp.route = 'зонд'; else if (f.feedRt === 'сам') fp.route = 'самостоятельно';
+      if (typeof f.feedTp === 'string' && f.feedTp.trim()) fp.formula = f.feedTp.trim();
+      evs.push(base('feeding_plan', fp));
     }
     var ids = [];
     for (var i = 0; i < evs.length; i++) { var r = append(j, evs[i]); if (!r.ok) return r; j = r.journal; ids.push(evs[i].event_id); }

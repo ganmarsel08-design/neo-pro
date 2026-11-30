@@ -279,11 +279,22 @@ const XF = { hr: 156, rr: '48', spo2: 92, t: '36,7', mode: 'CPAP', modeK: 'niv',
 test('экспресс: текущий интервал → подтверждённые события со временем записи', () => {
   const r = M.fromExpress(M.emptyJournal(), { pid: A, date: '2026-11-29', slot: '12:00–15:00', f: XF, now: NOW_IN, source: 'dictation' });
   assert.ok(r.ok && r.ids.length === 2, JSON.stringify(r));
-  const [v, s] = r.journal.events.slice().sort((x, y) => x.type < y.type ? -1 : 1).reverse();
+  const [v, s] = r.journal.events.slice().sort((x, y) => x.type < y.type ? -1 : 1).reverse();   // в XF нет объёма кормления — только кратность
   assert.strictEqual(v.type, 'vitals'); assert.deepStrictEqual(v.data.vitals, { hr: { value: 156, unit: '/мин' }, rr: { value: 48, unit: '/мин' }, spo2: { value: 92, unit: '%' }, temp: { value: 36.7, unit: '°C' } });
   assert.strictEqual(s.type, 'support_change'); assert.deepStrictEqual(s.data, { mode: 'CPAP', params: { fio2: { value: 25, unit: '%' }, peep: { value: 6, unit: 'см вод.ст.' } } });
   r.journal.events.forEach((e) => { assert.ok(M.validateEvent(e).ok); assert.strictEqual(e.event_time, '2026-11-29T13:10:00+05:00'); assert.strictEqual(e.status, 'confirmed'); assert.strictEqual(e.author, null); assert.strictEqual(e.source, 'dictation'); });
   assert.ok(!r.journal.events.some((e) => /feeding/.test(e.type)), 'питание из экспресс-формы не переносится');
+});
+test('экспресс: кормление — только назначение, факт введения не создаётся, кратность не подставляется', () => {
+  const o = { pid: A, date: '2026-11-29', slot: '12:00–15:00', now: NOW_IN };
+  let r = M.fromExpress(M.emptyJournal(), Object.assign({ f: { feed: '4', feedQ: 3, feedRt: 'зонд', feedTp: 'СГМ', feedInc: 1, feedMax: 10 } }, o));
+  assert.ok(r.ok && r.ids.length === 1); const e = r.journal.events[0];
+  assert.strictEqual(e.type, 'feeding_plan'); assert.deepStrictEqual(e.data, { volume: { value: 4, unit: 'мл' }, every_h: 3, route: 'зонд', formula: 'СГМ' });
+  r = M.fromExpress(M.emptyJournal(), Object.assign({ f: { feed: '4' } }, o));
+  assert.deepStrictEqual(r.journal.events[0].data, { volume: { value: 4, unit: 'мл' } }, 'без кратности — без every_h');
+  r = M.fromExpress(M.emptyJournal(), Object.assign({ f: { feed: 'по 4', feedQ: 3 } }, o));
+  assert.strictEqual(r.ids.length, 0, 'неразобранный объём — не событие');
+  assert.ok(!r.journal.events.some((x) => x.type === 'feeding_given'));
 });
 test('экспресс: прошлый интервал или другая дата — событий нет (время не выдумывается)', () => {
   for (const o of [{ date: '2026-11-29', slot: '08:30–12:00' }, { date: '2026-11-28', slot: '12:00–15:00' }, { date: '2026-11-29', slot: 'весь день' }]) {
