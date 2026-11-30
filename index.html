@@ -48,7 +48,7 @@ window.__neoSaveErr = function (err, key) {
    • Фото: замазать идентификаторы на снимке автоматически нельзя, поэтому каждое отправление фото
      требует явного подтверждения врача, что на снимке нет ФИО, ИИН, номера истории, штрихкода/QR.
      Отказ — запрос не уходит.
-   • Тело, которое не удаётся разобрать, к модели не уходит (запрет по умолчанию).
+   • Тело разбирается по разрешённой схеме провайдера: неизвестное поле или структура — запрос не уходит (запрет по умолчанию).
    Ограничения: это не анонимизация в юридическом смысле. Фамилию, которой нет в карточках, распознать нельзя;
    серверное размещение и требования к данным решает владелец с ответственным за данные. */
 (function () {
@@ -97,21 +97,78 @@ window.__neoSaveErr = function (err, key) {
     }
     return t;
   }
-  // Обход тела запроса: текст в contents/messages очищается, картинки отмечаются.
-  function guardBody(obj) {
+  /* Разбор тела по СХЕМЕ ПРОВАЙДЕРА (разрешённый список; ревью #17, P0). Любое неизвестное поле, неожиданная структура
+     или «соседний» ключ рядом с картинкой → запрос не уходит. Каждое текстовое поле (включая системные инструкции)
+     очищается. Картинка — только {inline_data|inlineData:{mime_type,data}} или {type:'image',source:{type:'base64',media_type,data}}. */
+  function Bad(why) { this.why = why; }
+  function only(o, keys, where) {
+    if (!o || typeof o !== 'object' || Array.isArray(o)) throw new Bad(where + ': ожидался объект');
+    Object.keys(o).forEach(function (k) { if (keys.indexOf(k) < 0) throw new Bad(where + ': неизвестное поле ' + k); });
+  }
+  function arr(a, where) { if (!Array.isArray(a)) throw new Bad(where + ': ожидался массив'); return a; }
+  function str(v, where) { if (typeof v !== 'string') throw new Bad(where + ': ожидалась строка'); return v; }
+  function num(v, where) { if (typeof v !== 'number' || !isFinite(v)) throw new Bad(where + ': ожидалось число'); return v; }
+  var IMG_MIME = ['image/jpeg', 'image/png', 'image/webp'];
+  function b64(v, where) { if (typeof v !== 'string' || !/^[A-Za-z0-9+/=\s]*$/.test(v)) throw new Bad(where + ': картинка не base64'); return v; }
+  function sanitize(host, obj) {
     var words = nameWords(), ds = dates(), info = { images: 0, redacted: 0 };
-    function walk(v, k) {
-      if (typeof v === 'string') { var r = redactText(v, words, ds); if (r !== v) info.redacted++; return r; }
-      if (Array.isArray(v)) return v.map(function (x) { return walk(x, k); });
-      if (v && typeof v === 'object') {
-        if (v.inline_data || v.inlineData || v.type === 'image' || v.type === 'document') { info.images++; return v; }
-        var o = {}; Object.keys(v).forEach(function (kk) { o[kk] = walk(v[kk], kk); }); return o;
-      }
-      return v;
-    }
+    var T = function (v, where) { str(v, where); var r = redactText(v, words, ds); if (r !== v) info.redacted++; return r; };
     var out = {};
-    Object.keys(obj || {}).forEach(function (k) { out[k] = (k === 'contents' || k === 'messages' || k === 'system' || k === 'systemInstruction') ? walk(obj[k], k) : obj[k]; });
+    if (host === 'gemini') {
+      only(obj, ['contents', 'systemInstruction', 'system_instruction', 'generationConfig'], 'тело');
+      var sysParts = function (si, where) { only(si, ['parts', 'role'], where); var o = { parts: arr(si.parts, where + '.parts').map(function (p, i) { only(p, ['text'], where + '.parts[' + i + ']'); return { text: T(p.text, where + '.parts[' + i + '].text') }; }) }; if (si.role != null) o.role = str(si.role, where + '.role'); return o; };
+      if (obj.systemInstruction != null) out.systemInstruction = sysParts(obj.systemInstruction, 'systemInstruction');
+      if (obj.system_instruction != null) out.system_instruction = sysParts(obj.system_instruction, 'system_instruction');
+      out.contents = arr(obj.contents, 'contents').map(function (c, i) {
+        var w = 'contents[' + i + ']'; only(c, ['role', 'parts'], w);
+        return { role: str(c.role, w + '.role'), parts: arr(c.parts, w + '.parts').map(function (p, k) {
+          var wp = w + '.parts[' + k + ']', key = p && (p.inline_data ? 'inline_data' : p.inlineData ? 'inlineData' : null);
+          if (key) {
+            only(p, [key], wp); var d = p[key]; only(d, key === 'inline_data' ? ['mime_type', 'data'] : ['mimeType', 'data'], wp + '.' + key);
+            var mt = key === 'inline_data' ? d.mime_type : d.mimeType; if (IMG_MIME.indexOf(mt) < 0) throw new Bad(wp + ': тип файла ' + mt);
+            b64(d.data, wp); info.images++; var o = {}; o[key] = d; return o;
+          }
+          only(p, ['text'], wp); return { text: T(p.text, wp + '.text') };
+        }) };
+      });
+      if (obj.generationConfig != null) {
+        var g = obj.generationConfig; only(g, ['responseMimeType', 'maxOutputTokens', 'temperature'], 'generationConfig');
+        out.generationConfig = {};
+        if (g.responseMimeType != null) { if (['application/json', 'text/plain'].indexOf(g.responseMimeType) < 0) throw new Bad('generationConfig.responseMimeType'); out.generationConfig.responseMimeType = g.responseMimeType; }
+        if (g.maxOutputTokens != null) out.generationConfig.maxOutputTokens = num(g.maxOutputTokens, 'maxOutputTokens');
+        if (g.temperature != null) out.generationConfig.temperature = num(g.temperature, 'temperature');
+      }
+      return { body: out, info: info };
+    }
+    only(obj, ['model', 'max_tokens', 'system', 'messages', 'tools', 'tool_choice', 'temperature'], 'тело');
+    out.model = str(obj.model, 'model'); out.max_tokens = num(obj.max_tokens, 'max_tokens');
+    if (obj.temperature != null) out.temperature = num(obj.temperature, 'temperature');
+    if (obj.system != null) out.system = typeof obj.system === 'string' ? T(obj.system, 'system') : arr(obj.system, 'system').map(function (b, i) { only(b, ['type', 'text'], 'system[' + i + ']'); if (b.type !== 'text') throw new Bad('system[' + i + '].type'); return { type: 'text', text: T(b.text, 'system[' + i + '].text') }; });
+    if (obj.tools != null) {   // только собственная схема приложения, байт в байт
+      var own = window.__neo && window.__neo.tool;
+      if (!own || JSON.stringify(obj.tools) !== JSON.stringify([own])) throw new Bad('tools: допускается только схема fill_chart приложения');
+      out.tools = obj.tools;
+    }
+    if (obj.tool_choice != null) { only(obj.tool_choice, ['type', 'name'], 'tool_choice'); if (obj.tool_choice.type !== 'tool' || obj.tool_choice.name !== 'fill_chart') throw new Bad('tool_choice'); out.tool_choice = { type: 'tool', name: 'fill_chart' }; }
+    out.messages = arr(obj.messages, 'messages').map(function (m, i) {
+      var w = 'messages[' + i + ']'; only(m, ['role', 'content'], w);
+      if (['user', 'assistant'].indexOf(m.role) < 0) throw new Bad(w + '.role');
+      if (typeof m.content === 'string') return { role: m.role, content: T(m.content, w + '.content') };
+      return { role: m.role, content: arr(m.content, w + '.content').map(function (b, k) {
+        var wb = w + '.content[' + k + ']';
+        if (b && b.type === 'image') {
+          only(b, ['type', 'source'], wb); only(b.source, ['type', 'media_type', 'data'], wb + '.source');
+          if (b.source.type !== 'base64' || IMG_MIME.indexOf(b.source.media_type) < 0) throw new Bad(wb + '.source');
+          b64(b.source.data, wb); info.images++; return { type: 'image', source: b.source };
+        }
+        only(b, ['type', 'text'], wb); if (b.type !== 'text') throw new Bad(wb + '.type: ' + b.type);
+        return { type: 'text', text: T(b.text, wb + '.text') };
+      }) };
+    });
     return { body: out, info: info };
+  }
+  function guardBody(obj, host) {
+    try { return sanitize(host || 'gemini', obj); } catch (e) { if (e instanceof Bad) return { error: e.why }; throw e; }
   }
   // Подтверждение перед отправкой фото. Возвращает Promise<boolean>.
   E.askPhoto = function (n) {
@@ -135,7 +192,9 @@ window.__neoSaveErr = function (err, key) {
     if (typeof input !== 'string' || !init || typeof init.body !== 'string') return Promise.reject(new Error('Запрос к ИИ не отправлен: защита данных не смогла проверить его содержимое.'));
     var obj;
     try { obj = JSON.parse(init.body); } catch (e) { return Promise.reject(new Error('Запрос к ИИ не отправлен: защита данных не смогла проверить его содержимое.')); }
-    var g = guardBody(obj), go = g.info.images ? E.askPhoto(g.info.images) : Promise.resolve(true);
+    var g = guardBody(obj, /anthropic\.com/i.test(url) ? 'anthropic' : 'gemini');
+    if (g.error) return Promise.reject(new Error('Запрос к ИИ не отправлен: неожиданная структура данных (' + g.error + '). Защита данных пропускает только известные поля.'));
+    var go = g.info.images ? E.askPhoto(g.info.images) : Promise.resolve(true);
     return go.then(function (ok) {
       if (!ok) throw new Error('Фото не отправлено: вы не подтвердили, что на нём нет идентификаторов пациента.');
       E.last = { url: url, images: g.info.images, redacted: g.info.redacted };
