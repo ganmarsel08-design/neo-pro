@@ -67,23 +67,46 @@
     if (v) { e.slotNote = e.slotNote || {}; e.slotNote[slot] = v; }
     else if (e.slotNote) { delete e.slotNote[slot]; if (!Object.keys(e.slotNote).length) delete e.slotNote; }
   }
+  // точный след вставки (в памяти): что было в заметке до и после; отмена сразу после записи возвращает заметку байт в байт
+  var TRACE = {};
   function inject(k, it) {
     var p = place(k, it); k.days = k.days || {};
     var e = k.days[p.dk] || (k.days[p.dk] = {}), cur = getNote(e, p.slot, p.first), s = sent(it, p.first);
-    var base = p.first ? cur.replace(/[.\s]+$/, '') : cur;
+    var base = p.first ? cur.replace(/[.\s]+$/, '') : cur, cut = cur.slice(base.length);
     setNote(e, p.slot, p.first, base ? base + (p.first ? '; ' : ' ') + s : s);
-    it.dk = p.dk; it.slot = p.slot; it.s = s;
+    it.dk = p.dk; it.slot = p.slot; it.s = s; if (cut) it.cut = cut; else delete it.cut;
+    TRACE[k.id + '|' + it.id] = { dk: p.dk, slot: p.slot, pre: cur, post: getNote(e, p.slot, p.first) };
   }
   // убирает ровно ту фразу, которую добавили; если врач её уже переписал руками — не трогает дневник
   function uninject(k, it) {
     if (!it.dk || !it.s || !k.days || !k.days[it.dk]) return false;
-    var e = k.days[it.dk], first = it.slot === N().F0[0], cur = getNote(e, it.slot, first), i = cur.indexOf(it.s);
+    var e = k.days[it.dk], first = it.slot === N().F0[0], cur = getNote(e, it.slot, first), tr = TRACE[k.id + '|' + it.id];
+    delete TRACE[k.id + '|' + it.id];
+    // заметку после записи никто не менял — возвращаем прежнюю точно, с исходной пунктуацией
+    if (tr && tr.dk === it.dk && tr.slot === it.slot && tr.post === cur) { setNote(e, it.slot, first, tr.pre); if (!Object.keys(e).length) delete k.days[it.dk]; return true; }
+    var i = cur.lastIndexOf(it.s); // фразу дописывали в конец — ищем с конца, а не первое совпадение
     if (i < 0) return false;
-    var before = cur.slice(0, i), after = cur.slice(i + it.s.length);
+    var before = cur.slice(0, i), after = cur.slice(i + it.s.length), tail = !after.trim();
     if (/(;\s|\s)$/.test(before) && before.trim()) before = before.replace(/(;\s*|\s+)$/, ''); else after = after.replace(/^(;\s*|\s+)/, '');
-    setNote(e, it.slot, first, (before + (before && after ? (first ? '; ' : ' ') : '') + after).trim());
+    var v = (before + (before && after ? (first ? '; ' : ' ') : '') + after).trim();
+    if (tail && it.cut && v) v += it.cut; // точка, снятая при вставке, возвращается
+    setNote(e, it.slot, first, v);
     if (!Object.keys(e).length) delete k.days[it.dk];
     return true;
+  }
+  // транзакция по карточке ребёнка: снимок всей карточки → изменение → запись; при сбое записи карточка
+  // возвращается к снимку байт в байт (дневник, журнал, служебные поля), а не «обратной правкой» текста
+  function tx(k, fn) {
+    var snap = JSON.stringify(k), keys = Object.keys(TRACE).filter(function (x) { return x.indexOf(k.id + '|') === 0; }), tsnap = {};
+    keys.forEach(function (x) { tsnap[x] = TRACE[x]; });
+    var r = fn(), f0 = window.__neoSaveFails || 0; N().save(k);
+    if ((window.__neoSaveFails || 0) === f0) return { ok: true, r: r };
+    var back = JSON.parse(snap);
+    Object.keys(k).forEach(function (x) { delete k[x]; });
+    Object.keys(back).forEach(function (x) { k[x] = back[x]; });
+    Object.keys(TRACE).forEach(function (x) { if (x.indexOf(k.id + '|') === 0) delete TRACE[x]; });
+    keys.forEach(function (x) { TRACE[x] = tsnap[x]; });
+    return { ok: false, r: r };
   }
   var uid = function () { return 'e' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5); };
   function addEvent(kid, o) {
@@ -91,26 +114,41 @@
     if (o.id) { var ex = (k.log || []).find(function (x) { return x.id === o.id; }); if (ex) return ex; }
     var it = { id: o.id || uid(), date: o.date, hm: o.hm, type: o.type, text: clean(o.text), ts: Date.now() };
     if (o.just && o.just.length) it.just = o.just; if (o.jr) it.jr = o.jr; if (o.src) it.src = o.src;
+    if (o.atomic) { var t = tx(k, function () { inject(k, it); (k.log = k.log || []).push(it); }); return t.ok ? it : { failed: true, id: it.id }; }
     inject(k, it); (k.log = k.log || []).push(it); var f0 = window.__neoSaveFails || 0; N().save(k);
-    if ((window.__neoSaveFails || 0) !== f0) {
-      if (o.atomic) { uninject(k, it); k.log = k.log.filter(function (x) { return x.id !== it.id; }); return { failed: true, id: it.id }; }
-      it.unsaved = true;
-    }
+    if ((window.__neoSaveFails || 0) !== f0) it.unsaved = true;
     return it;
   }
+  // → { it, ok (фраза убрана из дневника), saved } | null (нет ребёнка или события)
   function delEvent(kid, id) {
     var k = getKid(kid); if (!k) return null;
     var it = (k.log || []).find(function (x) { return x.id === id; }); if (!it) return null;
-    var snap = JSON.parse(JSON.stringify(it)), ok = uninject(k, it);
-    k.log = k.log.filter(function (x) { return x.id !== id; }); (k.ldel = k.ldel || {})[id] = Math.max(Date.now(), (snap && (snap.rev || snap.ts)) || 0); N().save(k); return { it: snap, ok: ok };
+    var snap = JSON.parse(JSON.stringify(it));
+    var t = tx(k, function () { var ok = uninject(k, it); k.log = k.log.filter(function (x) { return x.id !== id; }); (k.ldel = k.ldel || {})[id] = Math.max(Date.now(), (snap && (snap.rev || snap.ts)) || 0); return ok; });   // метка удаления — для синхронизации (ревизия, не клиническое время)
+    return { it: snap, ok: t.r, saved: t.ok };
   }
+  // правка — новая версия события: прежняя версия сохраняется в it.prev (кто, когда, что было), id не меняется
   function editEvent(kid, id, o) {
     var k = getKid(kid); if (!k) return false;
     var it = (k.log || []).find(function (x) { return x.id === id; }); if (!it) return false;
-    var ok = uninject(k, it);
-    it.date = o.date; it.hm = o.hm; it.type = o.type; it.text = clean(o.text); it.rev = Date.now();   // ревизия изменения: для синхронизации, не клиническое время
-    if (o.just && o.just.length) it.just = o.just; else delete it.just;
-    inject(k, it); N().save(k); return ok;
+    var t = tx(k, function () {
+      var ok = uninject(k, it);
+      (it.prev = it.prev || []).push({ date: it.date, hm: it.hm, type: it.type, text: it.text, ts: it.ts, at: Date.now() });
+      it.v = (it.v || 1) + 1;
+      it.date = o.date; it.hm = o.hm; it.type = o.type; it.text = clean(o.text); it.rev = Date.now();   // ревизия изменения: для синхронизации, не клиническое время
+      if (o.just && o.just.length) it.just = o.just; else delete it.just;
+      inject(k, it); return ok;
+    });
+    return t.ok ? t.r : { failed: true };
+  }
+  // отмена только по подтверждённым записанным id (копия на момент записи), с проверкой результата каждой
+  function undoSaved(list) {
+    var ids = list.map(function (a) { return { kid: a.kid, id: a.id }; }), gone = 0, left = 0, hand = 0;
+    ids.forEach(function (a) { var r = delEvent(a.kid, a.id); if (r && r.saved) { gone++; if (!r.ok) hand++; } else if (r) left++; });
+    refresh();
+    toast(left ? '⚠ Отменено ' + gone + ' из ' + ids.length + '. НЕ отменено ' + left + ' (память заполнена) — удалите их в ленте смены.' :
+      'Отменено событий: ' + gone + '.' + (hand ? ' Из дневника уберите вручную ' + hand + ' фраз(ы): вы их правили.' : ''));
+    return { gone: gone, left: left, hand: hand };
   }
   function refresh() { try { if (/^#kid-/.test(location.hash) && N().rerender) N().rerender(); } catch (e) { } try { window.__neoHints && window.__neoHints.refresh(); } catch (e) { } }
 
@@ -162,7 +200,7 @@
     if (S.edit && !kids.some(function (k) { return k.id === S.edit.kid; })) { var ek = getKid(S.edit.kid); if (ek) kids = [ek].concat(kids); }
     var html = '<div class="sl-h"><b>' + (S.edit ? 'Правка события' : 'Новое событие') + '</b><span>' + (S.edit ? '' : '<button type="button" class="sl-lnk" data-dict>🎙 Диктовкой</button>') + '<button type="button" class="sl-x" data-close aria-label="Закрыть">✕</button></span></div>' +
       (kids.length ? '' : '<p class="pill warn">В отделении нет детей. Сначала добавьте ребёнка.</p>') +
-      '<p class="meta sl-l">Кто</p><div class="chips sl-kids">' + kids.map(function (k) { return kidChip(k, k.id === S.kid); }).join('') + '</div>' +
+      '<p class="meta sl-l">Кто</p><div class="chips sl-kids">' + (S.edit ? kids.filter(function (k) { return k.id === S.kid; }) : kids).map(function (k) { return kidChip(k, k.id === S.kid); }).join('') + '</div>' +
       '<p class="meta sl-l">Что</p><div class="chips sl-types">' + TYPES.map(function (t) { return '<button type="button" data-type="' + t.k + '"' + (t.k === S.type ? ' aria-pressed="true"' : '') + '>' + t.l + '</button>'; }).join('') + '</div>' +
       (T.q.length ? '<div class="chips sl-q">' + T.q.map(function (q, i) { return '<button type="button" data-q="' + i + '">' + esc(q) + '</button>'; }).join('') + '</div>' : '') +
       '<div class="sl-time"><label class="f"><span>Время</span><span class="inp"><input type="time" id="slTime" value="' + esc(S.hm) + '"></span></label>' +
@@ -191,7 +229,7 @@
       var b = e.target.closest('button'); if (!b) return;
       if (b.hasAttribute('data-close')) { closeSheet(); return; }
       if (b.hasAttribute('data-dict')) { openDictate(); return; }
-      if (b.dataset.kid) { S.kid = b.dataset.kid; renderAdd(); return; }
+      if (b.dataset.kid) { if (S.edit) return; S.kid = b.dataset.kid; renderAdd(); return; } // ребёнка у записанного события не меняют: удалите и запишите заново
       if (b.dataset.type) { S.type = b.dataset.type; renderAdd(); return; }
       if (b.dataset.date) { S.date = b.dataset.date; renderAdd(); return; }
       if (b.dataset.q != null) {
@@ -214,8 +252,9 @@
       var o = { date: S.date, hm: S.hm, type: S.type, text: S.text, just: just, jr: S.jr }, k = getKid(S.kid), nm = k ? kidName(k) : '';
       if (S.edit) {
         var okE = editEvent(S.edit.kid, S.edit.it.id, o);
-        closeSheet(); refresh(); toast('Сохранено.' + (okE ? '' : ' Прежнюю фразу в дневнике уберите вручную — вы её меняли.'));
-        if (S.edit.back) openLog(); return;
+        if (okE && okE.failed) return bad('НЕ сохранено — память заполнена. Прежняя версия события и дневник не изменены.');
+        closeSheet(); refresh(); toast('Сохранено (новая версия события).' + (okE ? '' : ' Прежнюю фразу в дневнике уберите вручную — вы её меняли.'));
+        if (S.edit.dict) openDictate(); else if (S.edit.back) openLog(); return;
       }
       var it = addEvent(S.kid, o); if (!it) return bad('Не удалось сохранить: ребёнок не найден.');
       lsSet('kid', S.kid); lsSet('type', S.type); refresh();
@@ -223,7 +262,7 @@
       if (more) { S.text = ''; S.hm = nowHM(); S.date = today(); renderAdd(); toast('✓ ' + esc(nm) + ': записано в ' + it.hm); return; }
       var kidId = S.kid;
       closeSheet();
-      toast('✓ ' + esc(nm) + ': записано в ' + it.hm + ' → дневник ' + esc(it.slot), 'Отменить', function () { delEvent(kidId, it.id); refresh(); });
+      toast('✓ ' + esc(nm) + ': записано в ' + it.hm + ' → дневник ' + esc(it.slot), 'Отменить', function () { undoSaved([{ kid: kidId, id: it.id }]); });
     }
   }
 
@@ -289,8 +328,11 @@
       if (b.hasAttribute('data-edit')) { var k = getKid(kid), it = k && (k.log || []).find(function (x) { return x.id === id; }); if (it) openAdd({ kid: kid, it: JSON.parse(JSON.stringify(it)), back: true }); return; }
       if (b.hasAttribute('data-del')) {
         var r = delEvent(kid, id); if (!r) return; refresh(); openLog();
+        if (!r.saved) { toast('⚠ НЕ удалено — память заполнена. Событие и дневник не изменены.'); return; }
         toast('Событие удалено' + (r.ok ? ' и убрано из дневника.' : '. Из дневника уберите вручную: вы правили эту фразу.'), 'Вернуть', function () {
-          var k2 = getKid(kid); if (!k2) return; var it2 = r.it; delete it2.dk; delete it2.s; inject(k2, it2); (k2.log = k2.log || []).push(it2); N().save(k2); refresh(); openLog();
+          var k2 = getKid(kid); if (!k2) return; var it2 = r.it; delete it2.dk; delete it2.s; delete it2.cut;
+          var t2 = tx(k2, function () { inject(k2, it2); (k2.log = k2.log || []).push(it2); });
+          refresh(); openLog(); if (!t2.ok) toast('⚠ НЕ возвращено — память заполнена.');
         });
       }
     });
@@ -450,14 +492,33 @@
     });
     return rows;
   }
-  var D = { text: '', rows: null };
+  // D.rows — текущий разбор; D.old — разбор, к которому вернулись «Назад»; D.saved — подтверждённо записанные {kid, id}
+  var D = { text: '', rows: null, old: null, saved: [] };
+  var hasWork = function (rs) { return (rs || []).some(function (r) { return r.done || r.fail; }); };
   function openDictate(keep) {
-    if (!keep) D = { text: D.text || '', rows: null };
+    // после частичной записи диктовка не сбрасывается ни «✕», ни повторным открытием: записанное не повторится
+    if (!keep && !hasWork(D.rows) && !hasWork(D.old) && !D.saved.length) D = { text: D.text || '', rows: null, old: null, saved: [] };
     D.rows ? renderPreview() : renderDictInput();
   }
+  // повторный разбор после «Назад»: та же фраза → прежняя строка (тот же id, правки, отметка «записано»);
+  // новые фразы — новые строки; записанные строки, фразу которых убрали из текста, остаются видны как записанные
+  function mergeRows(old, rows) {
+    if (!old || !old.length) return rows;
+    var used = {}, out = [];
+    var grp = function (r) { return r.grp || r.id; };
+    rows.forEach(function (r) {
+      var o = old.find(function (x) { return !used[grp(x)] && x.phrase === r.phrase; });
+      if (!o) { out.push(r); return; }
+      used[grp(o)] = 1; old.forEach(function (x) { if (grp(x) === grp(o)) out.push(x); });
+    });
+    old.forEach(function (x) { if (!used[grp(x)] && x.done) out.push(x); });
+    return out;
+  }
   function renderDictInput() {
+    var nDone = (D.old || []).filter(function (r) { return r.done; }).length;
     var html = '<div class="sl-h"><b>Диктовка</b><span><button type="button" class="sl-lnk" data-one>＋ Одно событие</button><button type="button" class="sl-x" data-close aria-label="Закрыть">✕</button></span></div>' +
       '<p class="meta">Нажмите микрофон на клавиатуре и говорите подряд. Каждую фразу начинайте с фамилии как в карточке или номера бокса. «Фамилия:» с двоеточием — всё до следующей фамилии про этого ребёнка. Пример: «Сидорова: в 13:50 поступила, апноэ. В 14:10 куросурф 2 флакона. Петрова: в 15:00 ЭхоКГ».</p>' +
+      (nDone ? '<p class="pill info" id="dtDoneNote">Из этой диктовки уже записано событий: ' + nDone + '. При повторном разборе они отмечены «✓ Записано» и не повторятся.</p>' : '') +
       '<label class="f sl-f"><span>Что продиктовали</span><textarea class="ctext" id="dtText" rows="8" placeholder="Говорите или печатайте…">' + esc(D.text) + '</textarea></label>' +
       '<p class="pill warn" id="dtErr" hidden></p>' +
       '<div class="actions sl-act"><button type="button" class="btn pro-btn" id="dtParse">Разобрать</button><button type="button" class="btn ghost" id="dtLog">Лента смены</button></div>';
@@ -470,8 +531,9 @@
       if (b.id === 'dtLog') { openLog(); return; }
       if (b.id === 'dtParse') {
         D.text = ta.value; var err = sh.querySelector('#dtErr');
-        D.rows = parseDictation(D.text, kidsList());
+        D.rows = mergeRows(D.old, parseDictation(D.text, kidsList()));
         if (!D.rows.length) { err.textContent = 'Не нашёл событий. Назовите ребёнка и что произошло.'; err.hidden = false; D.rows = null; return; }
+        D.old = null;
         renderPreview();
       }
     });
@@ -517,10 +579,18 @@
       var seg = r.text.slice(t.at + t.len, i + 1 < ts.length ? ts[i + 1].at : undefined);
       seg = (i === 0 ? pre + ' ' : '') + seg;
       var sh = shape(seg), d = dateFor(t.hm, nowHM(), today());
-      out.push({ id: uid(), kid: r.kid, kidHow: r.kidHow, amb: r.amb, hint: r.hint, blockLabel: r.blockLabel, hm: t.hm, hmHow: 'said', times: null, phrase: r.phrase,
+      out.push({ id: uid(), grp: r.grp || r.id, kid: r.kid, kidHow: r.kidHow, amb: r.amb, hint: r.hint, blockLabel: r.blockLabel, hm: t.hm, hmHow: 'said', times: null, phrase: r.phrase,
         date: d.date, dateHow: d.how, type: sh.type, text: sh.text, on: r.on, guess: false });
     });
     return out;
+  }
+  // записанная строка: только чтение, показывает то, что реально лежит в журнале; исправление — новой версией события
+  function doneRow(r, i) {
+    var k = getKid(r.saved.kid), ev = k && (k.log || []).find(function (x) { return x.id === r.saved.id; });
+    var body = ev ? '<b>' + esc(kidName(k)) + '</b> · ' + esc(fmtD(ev.date)) + ' ' + esc(ev.hm) + ' · ' + esc((TL[ev.type] || TL.note).l) + (ev.v > 1 ? ' · <span class="meta">исправлено, версия ' + ev.v + '</span>' : '') + '<div class="sl-txt">' + (showText(ev.text) || '<i class="meta">без подробностей</i>') + '</div>'
+      : '<span class="meta">Событие уже удалено из журнала.</span>';
+    return '<div class="dt-row dt-done card" data-i="' + i + '" data-done="1"><p class="meta dt-ok">✓ Записано — только чтение</p>' + body +
+      (ev ? '<button type="button" class="dt-sug" data-fixdone="1">✎ Исправить (новая версия)</button>' : '') + '</div>';
   }
   function renderPreview() {
     var kids = kidsList(), rows = D.rows;
@@ -534,7 +604,8 @@
     var html = '<div class="sl-h"><b>Проверьте разбор</b><button type="button" class="sl-x" data-close aria-label="Закрыть">✕</button></div>' +
       '<p class="meta">Событий: ' + rows.length + ', детей: ' + Object.keys(nKids).length + '. Жёлтым — то, что не названо явно. Лишнее снимите галочкой.</p>' + bulk +
       rows.map(function (r, i) {
-        return '<div class="dt-row card" data-i="' + i + '">' + (r.done ? '<p class="meta dt-ok">✓ Записано</p>' : r.fail ? '<p class="meta dt-g">✗ Не записано — повторите</p>' : '') + '<div class="dt-l1"><input type="checkbox" data-f="on"' + (r.on ? ' checked' : '') + (r.done ? ' disabled' : '') + '>' + kidSel(r.kid) + '</div>' + kidNote(r) +
+        if (r.done) return doneRow(r, i);
+        return '<div class="dt-row card" data-i="' + i + '">' + (r.fail ? '<p class="meta dt-g">✗ Не записано — повторите</p>' : '') + '<div class="dt-l1"><input type="checkbox" data-f="on"' + (r.on ? ' checked' : '') + '>' + kidSel(r.kid) + '</div>' + kidNote(r) +
           '<div class="dt-l2"><input type="date" data-f="date" value="' + esc(r.date) + '"' + (r.dateHow === 'ask' || !r.date ? ' class="dt-guess"' : '') + '><input type="time" data-f="hm" value="' + esc(r.hm) + '"' + (r.guess || !r.hm ? ' class="dt-guess"' : '') + '>' + typeSel(r.type) + '</div>' + dateNote(r) + timeNote(r) +
           '<textarea data-f="text" rows="2" class="ctext">' + esc(r.text) + '</textarea><div class="dt-fixes">' + fixHTML(r) + '</div><div class="dt-h">' + rowHints(r) + '</div></div>';
       }).join('') + (rows.some(function (r) { return /ph-diff|ph-conflict/.test(rowHints(r)); }) ? '<p class="meta">Отличие от протокола можно обосновать после записи: в карточке ребёнка или в ленте смены (✎).</p>' : '') +
@@ -546,6 +617,7 @@
     var unconfirm = function () { var c = sh.querySelector('#dtConfirm'); if (c) c.checked = false; };
     var sync = function (el) {
       var row = el.closest('.dt-row'); if (!row) return; var r = rows[+row.dataset.i], f = el.dataset.f;
+      if (!r || r.done) return; // записанная строка только для чтения: правка — отдельной версией события
       if (f === 'on') r.on = el.checked;
       else if (f === 'kid') { if (r.kid === el.value) return; r.kid = el.value; r.kidHow = 'doc'; el.classList.toggle('dt-bad', !el.value); }
       else if (f === 'hm') { if (!el.value || r.hm === el.value) return; setHm(r, el.value); renderPreview(); return; }
@@ -561,21 +633,26 @@
       var b = e.target.closest('button'); if (!b) return;
       if (b.hasAttribute('data-close')) { closeSheet(); return; }
       var row = b.closest('.dt-row'), r = row ? rows[+row.dataset.i] : null;
+      if (r && r.done) {
+        if (b.dataset.fixdone != null) { var ek = getKid(r.saved.kid), ev = ek && (ek.log || []).find(function (x) { return x.id === r.saved.id; }); if (ev) openAdd({ kid: r.saved.kid, it: JSON.parse(JSON.stringify(ev)), dict: true }); }
+        return;
+      }
       if (r && b.dataset.dt) { r.date = b.dataset.dt === 'yst' ? N().prev(today()) : today(); r.dateHow = 'doc'; renderPreview(); return; }
       if (r && b.dataset.pick) { setHm(r, b.dataset.pick); renderPreview(); return; }
       if (r && b.dataset.ok) { r.guess = false; r.hmOk = true; renderPreview(); return; }
       if (r && b.dataset.split) { var i0 = rows.indexOf(r); var parts = splitRow(r); if (parts.length > 1) { rows.splice.apply(rows, [i0, 1].concat(parts)); } renderPreview(); return; }
       if (b.dataset.sug && r) { r.kid = b.dataset.sug; r.kidHow = 'doc'; renderPreview(); return; }
-      if (b.dataset.bulk) { rows.forEach(function (x) { if (x.on && !x.kid && !(x.amb && x.amb.length)) { x.kid = b.dataset.bulk; x.kidHow = 'doc'; } }); renderPreview(); return; }
+      if (b.dataset.bulk) { rows.forEach(function (x) { if (x.on && !x.done && !x.kid && !(x.amb && x.amb.length)) { x.kid = b.dataset.bulk; x.kidHow = 'doc'; } }); renderPreview(); return; }
       if (b.dataset.fix != null && r) {
         var s = medSuggestions(r.text)[+b.dataset.fix];
         if (s) { r.text = r.text.slice(0, s.at) + s.to + r.text.slice(s.at + s.from.length); if (r.type === 'note') r.type = typeOf(norm(r.text)); renderPreview(); }
         return;
       }
-      if (b.id === 'dtBack') { D.rows = null; renderDictInput(); return; }
+      // «Назад» не теряет разбор: строки (и отметки «записано») сохраняются и сопоставляются при новом разборе
+      if (b.id === 'dtBack') { D.old = rows; D.rows = null; renderDictInput(); return; }
       if (b.id === 'dtSave') {
-        var err = sh.querySelector('#dtErr'), on = rows.filter(function (x) { return x.on; });
-        if (!on.length) { err.textContent = 'Ничего не выбрано.'; err.hidden = false; return; }
+        var err = sh.querySelector('#dtErr'), on = rows.filter(function (x) { return x.on && !x.done; });
+        if (!on.length) { err.textContent = rows.some(function (x) { return x.done; }) ? 'Новых событий для записи нет: отмеченные ✓ уже записаны.' : 'Ничего не выбрано.'; err.hidden = false; return; }
         var alive = kidsList(), bad = on.filter(function (x) { return !alive.some(function (k) { return k.id === x.kid; }); }).length;
         if (bad) { err.textContent = 'У ' + bad + ' событий не выбран ребёнок.'; err.hidden = false; return; }
         var noDt = on.filter(function (x) { return !x.date || !x.hm; }).length;
@@ -583,10 +660,10 @@
         var gs = on.filter(function (x) { return x.guess; }).length;
         if (gs) { err.textContent = 'У ' + gs + ' событий время предположено — выберите его или нажмите «Время верно».'; err.hidden = false; return; }
         if (!sh.querySelector('#dtConfirm').checked) { err.textContent = 'Отметьте, что проверили детей, время, препараты и дозы.'; err.hidden = false; return; }
-        var added = [], failed = 0, todo = on.filter(function (x) { return !x.done; });
-        todo.forEach(function (x) {
+        var failed = 0;
+        on.forEach(function (x) {
           var it = addEvent(x.kid, { id: x.id, atomic: true, date: x.date, hm: x.hm, type: x.type, text: x.text, src: { via: 'dict', phrase: x.phrase || '', hmHow: x.hmHow, hmOk: !!x.hmOk, dateHow: x.dateHow, kidHow: x.kidHow || '' } });
-          if (it && !it.failed) { x.done = true; added.push({ kid: x.kid, id: it.id }); } else { x.fail = true; failed++; }
+          if (it && !it.failed) { x.done = true; x.fail = false; x.saved = Object.freeze({ kid: x.kid, id: it.id }); D.saved.push({ kid: x.kid, id: it.id }); } else { x.fail = true; failed++; }
         });
         if (failed) {
           D.rows = rows; var ok = rows.filter(function (x) { return x.done; }).length;
@@ -595,8 +672,9 @@
           if (e2) { e2.textContent = 'Записано ' + ok + ', НЕ записано ' + failed + ' (память заполнена или ребёнок удалён). Диктовка и правки сохранены на экране: освободите память и нажмите «Записать выбранное» — повторятся только незаписанные.'; e2.hidden = false; }
           refresh(); return;
         }
-        D = { text: '', rows: null }; closeSheet(); refresh();
-        toast('✓ Записано событий: ' + on.length, 'Отменить', function () { on.forEach(function (a) { delEvent(a.kid, a.id); }); refresh(); });
+        var saved = D.saved.map(function (a) { return { kid: a.kid, id: a.id }; });
+        D = { text: '', rows: null, old: null, saved: [] }; closeSheet(); refresh();
+        toast('✓ Записано событий: ' + saved.length, 'Отменить', function () { undoSaved(saved); });
       }
     });
   }
