@@ -116,16 +116,16 @@ async def test_dol_validator_domain(browser, base):
     assert got == [0, 0, 1, 1, 7, 8, 28, 29, None, None, None, None, None, None, None, 9], got
 
 
-@pytest.mark.parametrize('dol,expect', [(0, '25–50 мг/кг каждые 12 ч'), (6, '25–50 мг/кг каждые 12 ч'), (7, '50 мг/кг каждые 8 ч'), (28, '50 мг/кг каждые 8 ч')])
+@pytest.mark.parametrize('dol,expect', [(0, '25–50 мг/кг каждые 12 ч'), (6, '25–50 мг/кг каждые 12 ч'), (7, '50 мг/кг каждые 8 ч'), (27, '50 мг/кг каждые 8 ч')])
 async def test_sep_ampicillin_boundaries(browser, base, dol, expect):
-    # Сутки жизни считаются с 0 (решение владельца 30.11.2026). bd 2026-11-20, дата 2026-11-27 → 7-е сутки; берём ребёнка без даты рождения, чтобы проверить введённые сутки
+    # Ввод — по Дамумед (с 0), режим — по фактическим суткам (с 1): уточнение владельца 30.11.2026. bd 2026-11-20, дата 2026-11-27 → 7-е сутки; берём ребёнка без даты рождения, чтобы проверить введённые сутки
     page, errs, _ = await open_app(browser, base, [kid('r4', 'Синтетов', bd='', ga='32', bw='1500')], now=(2026, 11, 27, 10, 0))
     r = await doses_for(page, {'w': '1500', 'dol': dol}, kid_id='r4')
     amp = [x for x in r['doses'] if x['n'] == 'Ампициллин'][0]
     assert r['dol0'] == dol and r['dol'] == dol + 1 and expect in amp['t'], amp
 
 
-@pytest.mark.parametrize('dol', [29, 45, '5.5', -3, 'abc'])
+@pytest.mark.parametrize('dol', [28, 29, 45, '5.5', -3, 'abc'])
 async def test_sep_out_of_scope_or_bad_dol_no_regimen(browser, base, dol):
     page, errs, _ = await open_app(browser, base, [kid('r4', 'Синтетов', bd='', ga='32', bw='1500')], now=(2026, 11, 27, 10, 0))
     r = await doses_for(page, {'w': '1500', 'dol': dol}, kid_id='r4')
@@ -133,8 +133,8 @@ async def test_sep_out_of_scope_or_bad_dol_no_regimen(browser, base, dol):
     amp = names['Ампициллин']
     assert 'мг/кг' not in amp['t'] and computed_doses(amp['t']) == [], amp
     assert amp.get('note') in ('вне области применения', 'нужны сутки жизни'), amp
-    if isinstance(dol, int) and dol > 28:
-        assert r['dol0'] == dol and 'вне области' in amp['t']
+    if isinstance(dol, int) and dol >= 28:  # 28-е по Дамумед = 29-е фактические > 28 — вне области (граница источника не сдвинута)
+        assert r['dol0'] == dol and r['dol'] == dol + 1 and 'вне области' in amp['t'] and (str(dol + 1) + '-е фактические') in amp['t']
     else:
         assert r['dol'] is None and 'введены неверно' in amp['t'], amp
         g = names['Гентамицин (КР РФ, по сроку)']
@@ -147,7 +147,7 @@ async def test_typed_dol_conflicting_with_birth_date(browser, base):
     r = await doses_for(page, {'w': '1500', 'dol': 3})
     assert r['dol'] is None, r
     amp = [x for x in r['doses'] if x['n'] == 'Ампициллин'][0]
-    assert 'не совпадают с датой рождения (7-е сутки, счёт с 0)' in amp['t'] and 'мг/кг' not in amp['t'], amp
+    assert 'не совпадают с датой рождения (по дате: 7-е сутки по Дамумед, счёт с 0 = 8-е фактические)' in amp['t'] and 'мг/кг' not in amp['t'], amp
     r = await doses_for(page, {'w': '1500', 'dol': 7})
     assert r['dol0'] == 7 and r['dol'] == 8
 
@@ -163,3 +163,12 @@ async def test_birth_day_is_day_zero(browser, base):
     assert '25–50 мг/кг каждые 12 ч' in amp['t'], amp
     r = await doses_for(page, {'w': '1500', 'dol': 1}, kid_id='r6')
     assert r['dol'] is None, 'в день рождения введённые 1-е сутки — конфликт'
+
+
+async def test_both_counts_shown_and_regimen_uses_actual_day(browser, base):
+    """«Дамумед считает с 0, фактически — с 1»: карточка показывает оба числа; гентамицин подписан фактическими сутками."""
+    page, errs, _ = await open_app(browser, base, [kid('r7', 'Двоева', bd='2026-11-20', ga='32', bw='1500')], now=(2026, 11, 27, 10, 0))
+    r = await doses_for(page, {'w': '1500'}, kid_id='r7')
+    assert r['dol0'] == 7 and r['dol'] == 8, r
+    g = [x for x in r['doses'] if x['n'] == 'Гентамицин (КР РФ, по сроку)'][0]
+    assert '8-е фактические сутки = 7-е по Дамумед' in g['s'], g
