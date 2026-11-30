@@ -100,10 +100,12 @@
   // Единый вход расчёта доз: только строгие конечные положительные числа; масса — ТЕКУЩАЯ, названная врачом (масса при рождении для доз не подставляется);
   // возраст/срок не подставляются нулями — null означает «неизвестно», и режимы, зависящие от них, не выбираются.
   function numS(x) { if (x == null) return null; if (typeof x === 'number') return isFinite(x) && x > 0 ? x : null; var s = String(x).trim(); if (!/^\d+(?:[.,]\d+)?$/.test(s)) return null; var v = parseFloat(s.replace(',', '.')); return isFinite(v) && v > 0 ? v : null; }
-  // Сутки жизни — отдельный валидатор (домен другой, чем у массы). Счёт С НУЛЯ (решение врача-владельца 30.11.2026):
-  // день рождения = 0-е сутки; врач вводит и видит сутки в этом счёте. Дробь, отрицательное, текст → null.
-  // Введённые сутки, расходящиеся с датой рождения, — конфликт: режим по возрасту не выбирается.
-  // Внутри карточек c.dol остаётся порядковым (= сутки с нуля + 1, как G0 в app.js), чтобы пороги карточек не сдвинулись.
+  // Сутки жизни — отдельный валидатор (домен другой, чем у массы). Уточнение врача-владельца 30.11.2026:
+  // «Дамумед считает с 0 суток, но фактически — с 1». Поэтому:
+  //  • ввод/диктовка и текст для Дамумед — счёт С НУЛЯ (день рождения = 0-е сутки), b.dol0;
+  //  • клиника (выбор режимов и границы карточек) — ФАКТИЧЕСКИЕ сутки, счёт с 1, b.dol = dol0 + 1 (как G0 в app.js);
+  //  • на экране оба числа подписаны явно. Клинические пороги не менялись.
+  // Дробь, отрицательное, текст → null. Введённые сутки, расходящиеся с датой рождения, — конфликт: режим по возрасту не выбирается.
   function dolS(x) { if (x == null || x === '') return null; var s = String(x).trim(); if (!/^\d{1,3}$/.test(s)) return null; return +s; }
   function dol0(k, date) { var v = dol(k, date); return v != null ? dolS(v - 1) : null; }
   function base(E) {
@@ -250,7 +252,7 @@
       '<label class="ex-dpick' + (E.date !== tdy && E.date !== yst ? ' on' : '') + '">📅 <input type="date" id="exDate" value="' + esc(E.date) + '"></label></div>' +
       '<div class="chips ex-mode">' + chip('data-day', '1', '📅 Весь день — все интервалы', E.day) + chip('data-day', '0', 'Один интервал', !E.day) + '</div>' +
       (E.day ? '' : '<div class="chips ex-slots">' + F0.map(function (s) { return chip('data-slot', s, s, s === E.slot); }).join('') + '</div>') +
-      '<p class="meta ex-l">Кто' + (E.auto ? ' <span class="ex-auto">найден по диктовке</span>' : '') + '</p><div class="chips ex-kids">' + kids.map(function (k) { var d = dol0(k, E.date); return chip('data-kid', k.id, esc(k.label || 'Ребёнок') + (d != null ? ' · ' + d + ' сут' : ''), k.id === E.kid); }).join('') + chip('data-kid', '-', 'Без карточки', E.kid === '-') + '</div>' +
+      '<p class="meta ex-l">Кто' + (E.auto ? ' <span class="ex-auto">найден по диктовке</span>' : '') + '</p><div class="chips ex-kids">' + kids.map(function (k) { var d = dol0(k, E.date); return chip('data-kid', k.id, esc(k.label || 'Ребёнок') + (d != null ? ' · ' + d + ' сут (Дамумед) / ' + (d + 1) + '-е факт.' : ''), k.id === E.kid); }).join('') + chip('data-kid', '-', 'Без карточки', E.kid === '-') + '</div>' +
       '<p class="meta ex-l">Говорите, как удобно</p>' +
       '<div class="ex-ta"><textarea id="exText" rows="7" class="ctext" placeholder="Кювез 5, пятые сутки, масса 1080, CPAP, PEEP 6, FiO₂ 25, сатурация 92, ЧСС 156. Живот мягкий, кормление по 4 мл каждые 3 часа, переносит. ЭхоКГ: ОАП 2,1 мм, сброс слева направо, ЛП/Ао 1,6.">' + esc(E.text) + '</textarea>' +
       (SR ? '<button type="button" class="ex-mic" id="exMic" aria-label="Диктовать">🎙</button>' : '') + '</div>' +
@@ -424,7 +426,7 @@
   function cardInner(e) {
     var d = C().by[e.id], b = base(E), c = d.ctx(e.st, b), stt = d.status(c), w = d.world(c), ds = d.doses(c), dis = d.disagree(c) || [];
     var h = '<div class="ex-ph"><h3>' + d.icon + ' ' + esc(d.name) + '</h3><span class="ex-tag ' + stt[0] + '">' + esc(stt[1]) + '</span><button type="button" class="ex-x ex-cdel" data-cdel="' + e.id + '" aria-label="Убрать карточку">✕</button></div>' +
-      '<p class="meta">' + [b.ga ? b.ga + ' нед' : 'срок не указан', b.dol0 != null ? b.dol0 + '-е сутки (с 0)' : 'сутки не указаны', b.w ? 'масса ' + b.w + ' г' : 'масса не указана'].join(' · ') + '</p>';
+      '<p class="meta">' + [b.ga ? b.ga + ' нед' : 'срок не указан', b.dol0 != null ? b.dol0 + '-е сутки по Дамумед (с 0) = ' + b.dol + '-е фактические' : 'сутки не указаны', b.w ? 'масса ' + b.w + ' г' : 'масса не указана'].join(' · ') + '</p>';
     var nums = d.q.filter(function (q) { return q.t === 'num' || q.t === 'txt'; }), rest = d.q.filter(function (q) { return !(q.t === 'num' || q.t === 'txt'); });
     if (nums.length) h += '<div class="ex-grid">' + nums.map(function (q) { return qHTML(e, q, c); }).join('') + '</div>';
     h += rest.map(function (q) { return qHTML(e, q, c); }).join('');
