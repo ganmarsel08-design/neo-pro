@@ -5067,7 +5067,7 @@ window.__neoSaveErr = function (err, key) {
   var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
   var UI = { pid: null, sd: null, slot: null, draft: null, doc: null, msg: '', fix: null, lastExport: null, actions: { taps: 0, chars: 0 } };
   function getKid(id) { return ((N().kids && N().kids()) || []).filter(function (k) { return k.id === id; })[0]; }
-  function close() { var s = document.getElementById('cmsh'); if (s) s.remove(); if (!document.getElementById('vsh') && !document.getElementById('slsh') && !document.getElementById('exsh')) document.body.classList.remove('vopen'); }
+  function close() { invalidateCopy(); var s = document.getElementById('cmsh'); if (s) s.remove(); if (!document.getElementById('vsh') && !document.getElementById('slsh') && !document.getElementById('exsh')) document.body.classList.remove('vopen'); }
   function factRows(e) {
     var rows = [], d = e.data;
     if (e.type === 'exam' || e.type === 'vitals') { if (e.type === 'exam') rows.push({ p: 'findings', l: 'Осмотр', v: d.findings, t: 'text' }); VITAL_ORDER.forEach(function (k) { if (d.vitals && d.vitals[k]) rows.push({ p: 'vitals.' + k, l: VITALS[k].l + ', ' + d.vitals[k].unit, v: d.vitals[k].value, t: 'num' }); }); }
@@ -5118,17 +5118,31 @@ window.__neoSaveErr = function (err, key) {
   function setPath(o, p, v) { var a = p.split('.'), x = o; for (var i = 0; i < a.length - 1; i++) x = x[a[i]]; if (a[a.length - 1] === 'findings' || a[a.length - 1] === 'mode' || a[a.length - 1] === 'text') x[a[a.length - 1]] = v; else x[a[a.length - 1]].value = v; }
   // Успех показываем только после выполненного writeText. Нет API или отказ — явная ошибка и текст для ручного копирования;
   // lastExport (факт экспорта) не обновляется.
+  // Ревью #16 (P0): операция копирования привязана к неизменяемой идентичности (пациент, смена, интервал, документ/черновик)
+  // и номеру операции. Закрытие листа, открытие другого пациента, любое нажатие/смена даты и новое копирование делают
+  // прежнюю операцию устаревшей: её завершение не меняет текущий UI, не пишет lastExport и не показывает текст.
+  // Отменить уже начатую запись в буфер нельзя, поэтому устаревший УСПЕХ при открытом листе даёт только предупреждение
+  // без текста и без имени пациента: буфер может содержать предыдущий текст — скопировать заново.
+  var copySeq = 0;
+  function invalidateCopy() { copySeq++; }
+  function copyKey() { return [UI.pid, UI.sd, UI.slot, UI.doc ? UI.doc.doc_id + '#' + UI.doc.doc_version : (UI.draft ? UI.draft.draft_id : '')].join('|'); }
   function copyText(t, okMsg) {
     UI.manual = null;
-    var fail = function () { UI.copied = null; UI.msg = 'Не удалось скопировать в буфер обмена (нет доступа). Буфер НЕ изменён. Выделите текст ниже и скопируйте вручную.'; UI.manual = t; render(); };
+    var op = { n: ++copySeq, ui: UI, key: copyKey() };
+    var live = function () { return op.n === copySeq && op.ui === UI && op.key === copyKey() && !!document.getElementById('cmsh'); };
+    var stale = function (ok) {
+      if (ok && document.getElementById('cmsh')) { UI.copied = null; UI.manual = null; UI.msg = 'Предыдущее копирование завершилось уже после перехода к другому пациенту, интервалу или документу. Буфер обмена может содержать ПРЕДЫДУЩИЙ текст — не вставляйте его, скопируйте нужный документ заново.'; render(); }
+      return false;
+    };
+    var fail = function () { if (!live()) return stale(false); UI.copied = null; UI.msg = 'Не удалось скопировать в буфер обмена (нет доступа). Буфер НЕ изменён. Выделите текст ниже и скопируйте вручную.'; UI.manual = t; render(); return false; };
     var p;
     try { p = navigator.clipboard && typeof navigator.clipboard.writeText === 'function' ? navigator.clipboard.writeText(t) : null; } catch (e) { p = null; }
-    if (!p || typeof p.then !== 'function') { fail(); return Promise.resolve(false); }
-    return p.then(function () { UI.lastExport = t; UI.copied = okMsg; UI.msg = ''; render(); return true; }, function () { fail(); return false; });
+    if (!p || typeof p.then !== 'function') { return Promise.resolve(fail()); }
+    return p.then(function () { if (!live()) return stale(true); UI.lastExport = t; UI.copied = okMsg; UI.msg = ''; render(); return true; }, function () { return fail(); });
   }
-  function onChange(e) { if (e.target.id === 'cmDate' && e.target.value) { UI.sd = e.target.value; UI.doc = null; UI.msg = ''; render(); } }
+  function onChange(e) { if (e.target.id === 'cmDate' && e.target.value) { invalidateCopy(); UI.sd = e.target.value; UI.doc = null; UI.msg = ''; render(); } }
   function onClick(e) {
-    var b = e.target.closest('button'); if (!b) return; UI.actions.taps++; UI.copied = null; UI.manual = null;
+    var b = e.target.closest('button'); if (!b) return; invalidateCopy(); UI.actions.taps++; UI.copied = null; UI.manual = null;
     if (b.hasAttribute('data-close')) { close(); return; }
     if (b.dataset.slot != null) { UI.slot = +b.dataset.slot; UI.doc = null; UI.msg = ''; UI.fix = null; render(); return; }
     if (b.dataset.fix) { UI.fix = UI.fix === b.dataset.fix ? null : b.dataset.fix; render(); return; }
@@ -5156,6 +5170,7 @@ window.__neoSaveErr = function (err, key) {
     if (b.id === 'cmDraftCopy' && UI.draft) { copyText(exportDraft(UI.draft).text, '✓ Скопировано как ЧЕРНОВИК'); return; }
   }
   function openFor(pid) {
+    invalidateCopy();
     UI = { pid: pid, sd: shiftOf(Date.now()), slot: null, draft: null, doc: null, msg: '', fix: null, lastExport: null, actions: { taps: 0, chars: 0 } };
     var k = getKid(pid); if (k && (k.log || []).length) store.migrateKid(k);
     render();
@@ -5179,7 +5194,7 @@ window.__neoSaveErr = function (err, key) {
   window.addEventListener('hashchange', function () { setTimeout(kidBtn, 170); });
   setTimeout(kidBtn, 750);
   var api = {}; Object.keys(core).forEach(function (k) { api[k] = core[k]; });
-  api.store = store; api.open = openFor; api.ui = function () { return { draft: UI.draft, doc: UI.doc, msg: UI.msg, lastExport: UI.lastExport, actions: clone(UI.actions) }; };
+  api.store = store; api.open = openFor; api.ui = function () { return { pid: UI.pid, draft: UI.draft, doc: UI.doc, msg: UI.msg, copied: UI.copied || null, manual: UI.manual || null, lastExport: UI.lastExport, actions: clone(UI.actions) }; };
   window.__neoMemory = api;
 })(this);
 </script>

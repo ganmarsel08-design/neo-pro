@@ -35,7 +35,10 @@ async def start(browser, base, flag=True, j=None, kids=KIDS):
 
 
 CLIP_JS = """(mode)=>{ window.__clip = 'ПРЕЖНЕЕ СОДЕРЖИМОЕ БУФЕРА';
-  const cb = mode === 'absent' ? undefined : { writeText: (t) => mode === 'resolve' ? (window.__clip = t, Promise.resolve()) : Promise.reject(new DOMException('denied', 'NotAllowedError')) };
+  window.__pend = [];
+  const cb = mode === 'absent' ? undefined : { writeText: (t) => mode === 'defer'
+      ? new Promise((res, rej) => window.__pend.push({ t, ok: () => { window.__clip = t; res(); }, no: () => rej(new DOMException('denied', 'NotAllowedError')) }))
+      : mode === 'resolve' ? (window.__clip = t, Promise.resolve()) : Promise.reject(new DOMException('denied', 'NotAllowedError')) };
   Object.defineProperty(navigator, 'clipboard', { value: cb, configurable: true }); }"""
 
 
@@ -203,3 +206,68 @@ async def test_clipboard_success_after_failure_updates(browser, base):
     await clip(page, 'resolve'); await page.click('#cmDraftCopy'); await page.wait_for_selector('#cmCopied')
     assert await page.locator('#cmManual').count() == 0 and (await page.evaluate("()=>window.__clip")).startswith('ЧЕРНОВИК')
     assert (await page.evaluate("()=>__neoMemory.ui().lastExport")).startswith('ЧЕРНОВИК')
+
+
+
+# ---------- ревью #16 (P0): асинхронное завершение копирования не пересекает границу пациента/сессии ----------
+SETTLE = "async ([i, how]) => { window.__pend[i][how](); await new Promise(r => setTimeout(r, 50)); return __neoMemory.ui(); }"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('how', ['ok', 'no'])
+async def test_deferred_copy_after_switch_to_other_patient(browser, base, how):
+    page, errs = await start(browser, base, j=journal())
+    await open_slot(page)
+    await clip(page, 'defer'); await page.click('#cmDraftCopy')
+    a_text = await page.evaluate("()=>window.__pend[0].t")
+    await page.evaluate("()=>__neoMemory.open('pt-syn-b')")
+    ui = await page.evaluate(SETTLE, [0, how])
+    assert ui['pid'] == 'pt-syn-b' and ui['lastExport'] is None and ui['copied'] is None and ui['manual'] is None, ui
+    body = await page.inner_text('#cmsh')
+    assert a_text.splitlines()[1] not in body and await page.locator('#cmManual').count() == 0, 'текст пациента A не показывается в листе B'
+    if how == 'ok':
+        assert 'ПРЕДЫДУЩИЙ текст' in ui['msg'] and 'pt-syn-a' not in ui['msg'], ui['msg']
+    else:
+        assert not ui['msg'], 'устаревший отказ ничего не показывает'
+    assert errs == [], errs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('how', ['ok', 'no'])
+async def test_deferred_copy_after_close_and_reopen(browser, base, how):
+    page, errs = await start(browser, base, j=journal())
+    await open_slot(page)
+    await clip(page, 'defer'); await page.click('#cmDraftCopy')
+    await page.click('#cmsh [data-close]'); assert await page.locator('#cmsh').count() == 0
+    ui = await page.evaluate(SETTLE, [0, how])
+    assert await page.locator('#cmsh').count() == 0, 'закрытый лист не открывается завершением копирования'
+    assert ui['lastExport'] is None and ui['manual'] is None and ui['copied'] is None
+    await page.click('#cmKidBtn'); await page.wait_for_selector('#cmsh #cmExp')
+    ui = await page.evaluate("()=>__neoMemory.ui()")
+    assert ui['lastExport'] is None and ui['manual'] is None and not ui['msg'] and await page.locator('#cmManual').count() == 0
+    assert errs == [], errs
+
+
+@pytest.mark.asyncio
+async def test_deferred_copies_out_of_order(browser, base):
+    page, errs = await start(browser, base, j=journal())
+    await open_slot(page)
+    await clip(page, 'defer')
+    await page.click('#cmDraftCopy'); await page.click('#cmDraftCopy')
+    second = await page.evaluate("()=>window.__pend[1].t")
+    ui = await page.evaluate(SETTLE, [1, 'ok'])
+    assert ui['lastExport'] == second and ui['copied'], ui
+    ui = await page.evaluate(SETTLE, [0, 'ok'])  # первая запись завершилась последней — буфер мог получить её текст
+    assert 'ПРЕДЫДУЩИЙ текст' in ui['msg'] and ui['copied'] is None, ui
+    assert errs == [], errs
+
+
+@pytest.mark.asyncio
+async def test_deferred_reject_after_new_slot_has_no_manual_fallback(browser, base):
+    page, errs = await start(browser, base, j=journal())
+    await open_slot(page)
+    await clip(page, 'defer'); await page.click('#cmDraftCopy')
+    await page.click('#cmSlots [data-slot="0"]')
+    ui = await page.evaluate(SETTLE, [0, 'no'])
+    assert ui['manual'] is None and not ui['msg'] and await page.locator('#cmManual').count() == 0, ui
+    assert errs == [], errs
