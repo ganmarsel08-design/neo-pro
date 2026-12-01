@@ -1,0 +1,78 @@
+{
+  "overlay_version": "overlay-v1.0.0",
+  "about": "Технический слой НеоДневника поверх неизменённого контракта audit-v3-v4. Не клинические решения: типизация уже записанных в контракте правил (единица и основа дозы — по имени и значению поля), технические требования к входным данным и явная трассировка сценариев. Все правила остаются candidate_rule / pending_expert / advisory-only. Исходный файл контракта не меняется.",
+  "basis_enum": {
+    "mass_based_dose": "доза на единицу текущей массы — нужны масса и время её измерения",
+    "weight_banded_fixed_dose": "фиксированная доза, выбор по диапазону массы — нужны масса и время её измерения",
+    "fixed_max_dose": "абсолютный предел дозы, от массы не зависит",
+    "lab_threshold": "порог лабораторного показателя",
+    "clinical_threshold": "порог клинического/аппаратного параметра",
+    "time_limit": "предел времени",
+    "count_limit": "предел количества",
+    "flag": "логический признак",
+    "code": "код классификатора",
+    "text": "текстовое требование"
+  },
+  "dose_basis": {
+    "G6-ENT-VITD-CEILING": {
+      "vit_d_iu_kg_day": { "basis": "mass_based_dose", "unit": "IU/kg/day" },
+      "vit_d_max_iu_day": { "basis": "fixed_max_dose", "unit": "IU/day" },
+      "iron_mg_kg_day": { "basis": "mass_based_dose", "unit": "mg/kg/day" },
+      "iron_hold_ferritin_ug_l": { "basis": "lab_threshold", "unit": "ug/L" }
+    },
+    "G7-VKDB-ELBW-DOSE": {
+      "gt_1500g_mg_im": { "basis": "weight_banded_fixed_dose", "unit": "mg" },
+      "le_1500g_mg_kg_im": { "basis": "mass_based_dose", "unit": "mg/kg" },
+      "syringe_required_elbw": { "basis": "text", "unit": "-" }
+    },
+    "G7-CMV-PRETERM-OFFLABEL": {
+      "valganciclovir_po_mg_kg_q12h": { "basis": "mass_based_dose", "unit": "mg/kg q12h" },
+      "ganciclovir_iv_mg_kg_q12h": { "basis": "mass_based_dose", "unit": "mg/kg q12h" }
+    },
+    "G8-ROP-RANIBIZUMAB-CAP": {
+      "ranibizumab_max_mg_per_eye": { "basis": "fixed_max_dose", "unit": "mg/eye" },
+      "max_injections_6m": { "basis": "count_limit", "unit": "injections/6 months" }
+    },
+    "G9-CDH-VENT-AND-SCT-ICD": {
+      "bag_mask_allowed": { "basis": "flag", "unit": "-" },
+      "pip_max_cmh2o": { "basis": "clinical_threshold", "unit": "cmH2O" },
+      "sct_forbidden_icd10": { "basis": "code", "unit": "ICD-10" },
+      "sct_correct_icd10": { "basis": "code", "unit": "ICD-10" }
+    },
+    "G10-HA-CKRT-SCAVENGERS": {
+      "med_start_umol_l": { "basis": "lab_threshold", "unit": "umol/L" },
+      "ckrt_prep_umol_l": { "basis": "lab_threshold", "unit": "umol/L" },
+      "ckrt_immediate_umol_l": { "basis": "lab_threshold", "unit": "umol/L" },
+      "max_protein_off_h": { "basis": "time_limit", "unit": "h" },
+      "max_sample_age_min": { "basis": "time_limit", "unit": "min" }
+    }
+  },
+  "required_inputs_add": {
+    "G7-CMV-PRETERM-OFFLABEL": {
+      "inputs": ["weight_measured_at"],
+      "reason": "Техническое требование НеоДневника: доза на кг считается только по текущей массе с датой измерения. В исходном контракте поля нет (known-findings: DOSE_NO_WEIGHT_TIME) — правка автора контракта нужна до клинической готовности."
+    }
+  },
+  "test_map": {
+    "TEST-G6-01": { "status": "mapped", "recommendation_id": "G6-ENT-VITD-CEILING", "conflict_id": "G6-ENT-01", "evidence": "сценарий прямо ссылается на G6-ENT-01 из conflicts этой рекомендации" },
+    "TEST-G6-02": { "status": "mapped", "recommendation_id": "G6-ENT-VITD-CEILING", "evidence": "dose_rules.vit_d_max_iu_day = 1000" },
+    "TEST-G6-03": { "status": "mapped", "recommendation_id": "G6-ENT-VITD-CEILING", "evidence": "dose_rules.iron_hold_ferritin_ug_l = 300" },
+    "TEST-G6-04": { "status": "mapped", "recommendation_id": "G6-RES-SUPERSEDED-2015", "evidence": "dose_guard.redirect_to = reanimaciya-novorozhdennyh" },
+    "TEST-G7-01": { "status": "mapped", "recommendation_id": "G7-VKDB-ELBW-DOSE", "evidence": "dose_rules.le_1500g_mg_kg_im" },
+    "TEST-G7-02": { "status": "mapped", "recommendation_id": "G7-POLY-VENOUS-HT-PET", "evidence": "required_inputs sample_type, venous_ht_pct, symptomatic" },
+    "TEST-G7-03": { "status": "unresolved", "evidence": "пневмония/перкуссия грудной клетки — рекомендации в файле нет; связь не домысливается" },
+    "TEST-G7-04": { "status": "mapped", "recommendation_id": "G7-CMV-PRETERM-OFFLABEL", "evidence": "required_inputs pcr_sample_age_days, ga_weeks; dose_rules valganciclovir" },
+    "TEST-G8-01": { "status": "mapped", "recommendation_id": "G8-ROP-RANIBIZUMAB-CAP", "evidence": "dose_rules.ranibizumab_max_mg_per_eye = 0.2" },
+    "TEST-G8-02": { "status": "unresolved", "evidence": "тактика при ROP 2 типа и расхождение с КП №166 — отдельной рекомендации/конфликта в файле нет" },
+    "TEST-G8-03": { "status": "mapped", "recommendation_id": "G8-TRAUMA-SGH-EMERGENCY", "evidence": "родовая травма P12.x, вход diagnosis_icd10 и infected_flag" },
+    "TEST-G8-04": { "status": "mapped", "recommendation_id": "G8-TRAUMA-SGH-EMERGENCY", "evidence": "blood_loss_estimate_ml_per_cm_hc = 40, вход hc_delta_cm" },
+    "TEST-G8-05": { "status": "unresolved", "evidence": "кодирование ВЖК P52 vs P10 — рекомендации в файле нет" },
+    "TEST-G9-01": { "status": "mapped", "recommendation_id": "G9-NEC-PED-SUPERSEDED", "evidence": "dose_guard.redirect_to = nek" },
+    "TEST-G9-02": { "status": "mapped", "recommendation_id": "G9-CDH-VENT-AND-SCT-ICD", "evidence": "rules.bag_mask_allowed = false, rules.pip_max_cmh2o = 25" },
+    "TEST-G9-03": { "status": "unresolved", "evidence": "коды C45.9/C49.5 есть в G9-CDH-VENT-AND-SCT-ICD, но отслеживание АФП (T½) в файле не описано — связь целиком не подтверждена" },
+    "TEST-G10-01": { "status": "mapped", "recommendation_id": "G10-HA-CKRT-SCAVENGERS", "evidence": "thresholds.max_sample_age_min = 15, вход sample_type" },
+    "TEST-G10-02": { "status": "mapped", "recommendation_id": "G10-HA-CKRT-SCAVENGERS", "evidence": "thresholds.ckrt_immediate_umol_l = 500" },
+    "TEST-G10-03": { "status": "mapped", "recommendation_id": "G10-HA-CKRT-SCAVENGERS", "evidence": "вход confirmed_diagnosis" },
+    "TEST-G10-04": { "status": "mapped", "recommendation_id": "G10-HA-CKRT-SCAVENGERS", "evidence": "thresholds.max_protein_off_h = 48, вход venous_access" }
+  }
+}

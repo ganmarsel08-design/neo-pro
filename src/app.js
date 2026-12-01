@@ -27850,7 +27850,7 @@
       Object.keys(e.del || {})
         .sort()
         .forEach((s) => {
-          t[s] = e.del[s];
+          Object.defineProperty(t, s, { value: e.del[s], enumerable: true, writable: true, configurable: true });
         }),
       {
         kids: (e.kids || []).slice().sort((s, n) => (s.id < n.id ? 1 : s.id > n.id ? -1 : 0)),
@@ -27860,21 +27860,114 @@
       }
     );
   };
+  /* Слияние облачной копии по событиям. Имена sync* уникальны: прежние Mo/Ml совпадали с другими объявлениями
+     в этом же файле (источник реанимации и экран «Расчёты») и подменялись ими. Индексы — Map, запись полей —
+     собственными свойствами: id «__proto__»/«constructor» — обычные ключи, не прототип. */
+  var syncJ = (v) => JSON.stringify(v),
+    syncObj = (x) => x && typeof x === "object" && !Array.isArray(x),
+    syncOwn = (o, k, v) => (Object.defineProperty(o, k, { value: v, enumerable: true, writable: true, configurable: true }), o),
+    syncHas = (o, k) => !!o && Object.prototype.hasOwnProperty.call(o, k),
+    syncRev = (x) => Number((x && (x.rev || x.ts)) || 0); /* ревизия = время последнего изменения записи, не клиническое время */
+  function syncVal(a, b, ua, ub, c, p) {
+    if (syncJ(a) === syncJ(b)) return a;
+    if (a === undefined) return b;
+    if (b === undefined) return a;
+    if (syncObj(a) && syncObj(b)) {
+      let o = {};
+      for (let k of Array.from(new Set(Object.keys(a).concat(Object.keys(b)))).sort())
+        syncOwn(o, k, syncVal(syncHas(a, k) ? a[k] : undefined, syncHas(b, k) ? b[k] : undefined, ua, ub, c, p + "." + k));
+      return o;
+    }
+    let w = ua > ub || (ua === ub && syncJ(a) >= syncJ(b)); /* ничья по времени — детерминированно, одинаково на обоих устройствах */
+    c.push({ path: p, lost: w ? b : a });
+    return w ? a : b;
+  }
+  /* tomb — Map(id → время удаления) только этой коллекции. Удаление побеждает версию, изменённую не позже него;
+     версия, изменённая после удаления, сохраняется, а расхождение попадает в conf; версия без ревизии не теряется молча. */
+  function syncList(a, b, c, p, tomb) {
+    let m = new Map(),
+      rest = [];
+    for (let x of (a || []).concat(b || [])) {
+      if (!x || x.id == null) {
+        rest.push(x);
+        continue;
+      }
+      let id = String(x.id),
+        t = tomb.get(id);
+      if (t !== undefined) {
+        let r = syncRev(x);
+        if (!r) {
+          c.push({ path: p + "#" + id, reason: "deleted_unknown_rev", deleted_at: t, lost: x });
+          continue;
+        }
+        if (r <= t) continue; /* удалено позже последнего изменения — не воскрешаем */
+        c.push({ path: p + "#" + id, reason: "edited_after_delete", deleted_at: t });
+      }
+      let y = m.get(id);
+      if (!y) m.set(id, x);
+      else if (syncJ(y) !== syncJ(x)) {
+        let xw = syncRev(x) > syncRev(y) || (syncRev(x) === syncRev(y) && syncJ(x) > syncJ(y));
+        c.push({ path: p + "#" + id, lost: xw ? y : x });
+        m.set(id, xw ? x : y);
+      }
+    }
+    let seen = new Set();
+    rest = rest.filter((x) => (seen.has(syncJ(x)) ? false : (seen.add(syncJ(x)), true)));
+    return Array.from(m.values())
+      .concat(rest)
+      .sort((x, y) => ((x && x.ts) || 0) - ((y && y.ts) || 0) || (syncJ(x) < syncJ(y) ? -1 : syncJ(x) > syncJ(y) ? 1 : 0));
+  }
+  var SYNC_TOMB = { log: "ldel", fluid: "fdel" }; /* отдельные метки удаления для каждой коллекции */
+  function syncTombs(a, b, key) {
+    let t = new Map();
+    for (let src of [a[key], b[key]])
+      if (syncObj(src)) for (let k of Object.keys(src)) t.set(k, Math.max(t.get(k) || 0, Number(src[k]) || 0));
+    return t;
+  }
+  function syncKid(a, b) {
+    let ua = a.upd || 0,
+      ub = b.upd || 0,
+      c = [],
+      o = {},
+      tombs = {};
+    for (let f of Object.keys(SYNC_TOMB)) tombs[f] = syncTombs(a, b, SYNC_TOMB[f]);
+    let skip = new Set(["conf"].concat(Object.keys(SYNC_TOMB).map((f) => SYNC_TOMB[f])));
+    for (let k of Array.from(new Set(Object.keys(a).concat(Object.keys(b)))).sort()) {
+      if (skip.has(k)) continue;
+      let va = syncHas(a, k) ? a[k] : undefined,
+        vb = syncHas(b, k) ? b[k] : undefined;
+      syncOwn(o, k, tombs[k] ? syncList(va, vb, c, k, tombs[k]) : syncVal(va, vb, ua, ub, c, k));
+    }
+    o.upd = Math.max(ua, ub);
+    for (let f of Object.keys(SYNC_TOMB))
+      if (tombs[f].size) {
+        let d = {};
+        for (let k of Array.from(tombs[f].keys()).sort()) syncOwn(d, k, tombs[f].get(k));
+        o[SYNC_TOMB[f]] = d;
+      }
+    let cf = new Map();
+    (a.conf || []).concat(b.conf || [], c).forEach((x) => cf.set(syncJ(x), x)); /* расхождения не теряем: проигравшее значение остаётся в conf */
+    let cl = Array.from(cf.keys()).sort();
+    if (cl.length) o.conf = cl.map((k) => cf.get(k));
+    return o;
+  }
   function Gd(e, t) {
     if (!t) return Jx(e);
-    let x = Object.assign({}, t.del || {});
-    for (let o of Object.keys(e.del || {})) x[o] = Math.max(x[o] || 0, e.del[o]);
-    let s = {};
+    let x = new Map();
+    for (let d of [t.del, e.del]) if (syncObj(d)) for (let o of Object.keys(d)) x.set(o, Math.max(x.get(o) || 0, d[o]));
+    let s = new Map();
     for (let o of (t.kids || []).concat(e.kids || [])) {
-      let r = s[o.id];
-      (!r || (o.upd || 0) >= (r.upd || 0)) && (s[o.id] = o);
+      let id = String(o.id),
+        r = s.get(id);
+      s.set(id, r ? syncKid(r, o) : o);
     }
-    let n = Object.keys(s)
-        .map((o) => s[o])
-        .filter((o) => !(x[o.id] && x[o.id] >= (o.upd || 0))),
-      a = (e.teamT || 0) >= (t.teamT || 0);
-    return Jx({ kids: n, del: x, team: a ? e.team : t.team, teamT: Math.max(e.teamT || 0, t.teamT || 0) });
+    let n = Array.from(s.values()).filter((o) => !(x.has(String(o.id)) && x.get(String(o.id)) >= (o.upd || 0))),
+      a = (e.teamT || 0) >= (t.teamT || 0),
+      del = {};
+    for (let [k, v] of x) syncOwn(del, k, v);
+    return Jx({ kids: n, del: del, team: a ? e.team : t.team, teamT: Math.max(e.teamT || 0, t.teamT || 0) });
   }
+  window.__neoSyncMerge = Gd; /* для проверки собранного index.html: то же слияние, что и в облачной синхронизации */
   var Yi = (e, t) => JSON.stringify(Jx(e)) === JSON.stringify(Jx(t)),
     Jn = { read: () => ({}), write: () => {} },
     xx = null,

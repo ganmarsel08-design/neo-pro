@@ -6,7 +6,7 @@
 (function () {
   var APP = "neo-pro", VER = 2, P = "neo.";
   var DATA = ["kids", "kidsDel", "team", "teamT"];            // ключи базы (без префикса)
-  var TX = DATA.concat(["conflicts"]);                         // ключи, которые восстановление меняет одной транзакцией (конфликты — часть базы)
+  var TX = DATA.concat(["conflicts", "cm.v1"]);               // ключи, которые восстановление меняет одной транзакцией (конфликты и журнал клинической памяти — часть базы)
   var J = P + "restore.journal", SNAP = P + "restore.snap", STAGE = P + "restore.stage", LAST = P + "bak.last", CONF = P + "conflicts";
 
   var ls = function () { return window.localStorage; };
@@ -27,7 +27,9 @@
 
   /* ---------- резервная копия ---------- */
   function buildBackup() {
-    var payload = JSON.stringify({ kids: parse(get(P + "kids"), []), del: parse(get(P + "kidsDel"), {}), team: parse(get(P + "team"), null), teamT: parse(get(P + "teamT"), 0) });
+    var b = { kids: parse(get(P + "kids"), []), del: parse(get(P + "kidsDel"), {}), team: parse(get(P + "team"), null), teamT: parse(get(P + "teamT"), 0) };
+    var cm = parse(get(P + "cm.v1"), null); if (cm) b.cm = cm;     // журнал клинической памяти (неизменяемые события, документы) — в той же копии
+    var payload = JSON.stringify(b);
     return sha(payload).then(function (sum) { return JSON.stringify({ app: APP, v: VER, saved: new Date().toISOString(), sum: sum, payload: payload }); });
   }
   /* ---------- шифрование файла копии (Issue #3, P0: незашифрованный экспорт медданных не допускается) ----------
@@ -74,6 +76,13 @@
       if (s !== f.sum) return { ok: false, reason: "checksum_mismatch" };
       var d = parse(f.payload, null);
       if (!d || !Array.isArray(d.kids) || !d.kids.every(function (k) { return k && typeof k.id === "string" && k.id; })) return { ok: false, reason: "bad_payload" };
+      if (d.cm !== undefined) {                                        // журнал клинической памяти: каждое событие — по контракту v1
+        var M = window.__neoMemory;
+        if (!d.cm || typeof d.cm !== "object" || !Array.isArray(d.cm.events) || !Array.isArray(d.cm.docs || [])) return { ok: false, reason: "bad_cm_journal" };
+        if (!M || typeof M.mergeJournals !== "function") return { ok: false, reason: "cm_module_missing" };
+        for (var i = 0; i < d.cm.events.length; i++) { var r = M.validateEvent(d.cm.events[i]); if (!r || !r.ok) return { ok: false, reason: "bad_cm_event" }; }
+        if (!(d.cm.docs || []).every(function (x) { return x && typeof x.doc_id === "string" && x.doc_id && typeof x.patient_id === "string" && typeof x.text === "string"; })) return { ok: false, reason: "bad_cm_doc" };
+      }
       return { ok: true, data: d };
     });
   }
@@ -121,6 +130,12 @@
       Object.keys(data.del || {}).forEach(function (k) { own(d2, k, Math.max(Object.prototype.hasOwnProperty.call(d2, k) ? d2[k] : 0, data.del[k])); });
       next.kidsDel = JSON.stringify(d2);
       if (data.team && !(parse(raw.team, null) || {}).me) { next.team = JSON.stringify(data.team); next.teamT = JSON.stringify(data.teamT || 0); }
+      if (data.cm) {                                                   // журнал: коммутативное слияние, расхождения версий сохраняются в journal.conflicts
+        var cmLocal = parse(raw["cm.v1"], null), cmNext = window.__neoMemory.mergeJournals(cmLocal, data.cm), cs0 = JSON.stringify(cmNext);
+        m.rep.cmEvents = cmNext.events.length - ((cmLocal && cmLocal.events) || []).length;
+        m.rep.cmConflicts = cmNext.conflicts.length - ((cmLocal && cmLocal.conflicts) || []).length;
+        if (cs0 !== raw["cm.v1"]) next["cm.v1"] = cs0;
+      }
       if (m.rep.conflicts.length) {                                    // конфликты пишутся в той же транзакции: нет записи — нет ok
         var cl = parse(raw.conflicts, []), seen = new Set(cl.map(function (c) { return JSON.stringify(c); }));
         m.rep.conflicts.forEach(function (c) { var j = JSON.stringify(c); if (!seen.has(j)) { seen.add(j); cl.push(c); } });   // повторный импорт не дублирует
@@ -141,8 +156,8 @@
       step("after-commit");
       return dbSha();
     }).then(function (after) {
-      var exp = JSON.stringify(plan.next);
-      if (JSON.stringify(snapshotRaw()) !== exp) throw new Error("verify:commit");   // 6. проверка записанного
+      var got = snapshotRaw();                                         // 6. проверка записанного — по каждому ключу (порядок ключей не важен)
+      if (TX.some(function (k) { return got[k] !== plan.next[k]; })) throw new Error("verify:commit");
       set(J, JSON.stringify({ state: "done", before: before, after: after }));
       step("after-verify");
       try { set(LAST, JSON.stringify(plan.raw)); } catch (e) { }       // копия «до восстановления» (если есть место)

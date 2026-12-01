@@ -516,12 +516,48 @@
         var val = prev && E.mode !== 'rep' ? prev.replace(/\s+$/, '') + '\n\n' + body : body;
         if (first) ee.note = val; else { ee.slotNote = ee.slotNote || {}; ee.slotNote[E.slot] = val; }
         if (!saveOK(kk)) { b.textContent = '⚠ Не сохранено — скопируйте текст'; return; } lsSet('kid', kk.id);
+        // клиническая память (эксперимент, под флагом): значения этого сеанса → подтверждённые события, только для текущего интервала.
+        // Ревью #20 (P0): дневник и журнал — две записи; их исход показывается раздельно, отказ журнала не скрывается.
+        // Операция имеет устойчивый id; id событий детерминированы, поэтому повтор (кнопкой или после перезагрузки) не дублирует.
+        var M = window.__neoMemory, useCm = !!(M && M.store && M.store.recordExpress && M.store.flagOn && M.store.flagOn());
+        var label = esc(kk.label) + ': дневник ' + ddmm(E.date) + ' ' + esc(E.slot), cm = { ids: [], fail: false, op: null };
+        if (useCm) {
+          var t0 = Date.now();
+          cm.op = { op: 'xo-' + kk.id + '-' + t0, pid: kk.id, date: E.date, slot: E.slot, f: JSON.parse(JSON.stringify(E.f)), now: t0, source: (E.text || '').trim() ? 'dictation' : 'manual' };
+          try { M.store.addPending(cm.op); } catch (x) { }                // переживает перезагрузку: модуль памяти повторит при запуске
+        }
+        var record = function () {
+          var cr; try { cr = M.store.recordExpress(cm.op); } catch (x) { cr = { ok: false, error: 'exception' }; }
+          if (cr && cr.ok) { cm.ids = cr.ids || []; cm.fail = false; try { M.store.dropPending(cm.op.op); } catch (x) { } } else cm.fail = true;
+          return !cm.fail;
+        };
+        if (useCm) record();
         closeSheet(); try { if (N().rerender) N().rerender(); } catch (x) { }
-        toast('✓ ' + esc(kk.label) + ': дневник ' + ddmm(E.date) + ' ' + esc(E.slot), 'Отменить', function () {
-          var k3 = getKid(kk.id), e3 = k3.days[E.date] || (k3.days[E.date] = {});
-          if (first) { if (prev) e3.note = prev; else delete e3.note; } else { e3.slotNote = e3.slotNote || {}; if (prev) e3.slotNote[E.slot] = prev; else delete e3.slotNote[E.slot]; }
-          N().save(k3); try { N().rerender(); } catch (x) { }
-        });
+        var k0 = kk.id, d0 = E.date, s0 = E.slot;
+        var undo = function () {
+          var k3 = getKid(k0); k3.days = k3.days || {};
+          var before = JSON.stringify(k3.days[d0] === undefined ? null : k3.days[d0]), raw = null;
+          if (cm.ids.length) {                                           // 1) журнал: отмена новыми версиями, одной транзакцией
+            try { raw = M.store.raw(); } catch (x) { raw = null; }
+            var cx; try { cx = M.store.cancelIds(cm.ids, { now: cm.op.now + 1, op: cm.op.op }); } catch (x) { cx = { ok: false }; }
+            if (!cx || !cx.ok) { toast('⚠ Отмена не выполнена: клиническая память не изменилась, дневник не изменён.', 'Повторить отмену', undo, true); return; }
+          }
+          var e3 = k3.days[d0] || (k3.days[d0] = {});                    // 2) дневник
+          if (first) { if (prev) e3.note = prev; else delete e3.note; } else { e3.slotNote = e3.slotNote || {}; if (prev) e3.slotNote[s0] = prev; else delete e3.slotNote[s0]; }
+          if (!saveOK(k3)) {                                             // дневник не сохранился → вернуть всё как было
+            var bo = JSON.parse(before); if (bo === null) delete k3.days[d0]; else k3.days[d0] = bo;
+            if (raw != null) { try { M.store.restoreRaw(raw); } catch (x) { } }
+            toast('⚠ Отмена не выполнена: дневник не сохранился. Клиническая память возвращена к прежнему состоянию.', 'Повторить отмену', undo, true); return;
+          }
+          if (cm.op) { try { M.store.dropPending(cm.op.op); } catch (x) { } }   // отменённая запись не должна «дозаписаться» после перезагрузки
+          try { N().rerender(); } catch (x) { }
+          toast('Отменено: ' + label + (cm.ids.length ? ' и события клинической памяти' : ''));
+        };
+        var done = function () { toast('✓ ' + label + (useCm ? ' · ✓ клиническая память' : ''), 'Отменить', undo); };
+        var failed = function () {
+          toast('✓ Дневник сохранён: ' + label + ' · ⚠ в клиническую память НЕ записано', 'Повторить запись в память', function () { if (record()) done(); else failed(); }, true);
+        };
+        if (cm.fail) failed(); else done();
       }
     });
   }
@@ -529,12 +565,12 @@
     try { navigator.clipboard.writeText(t); return; } catch (e) { }
     var a = document.createElement('textarea'); a.value = t; document.body.appendChild(a); a.select(); try { document.execCommand('copy'); } catch (e) { } a.remove();
   }
-  function toast(msg, undoLabel, undo) {
+  function toast(msg, undoLabel, undo, sticky) {
     var old = document.querySelector('.vundo.ex'); if (old) old.remove();
-    var t = document.createElement('div'); t.className = 'vundo ex';
+    var t = document.createElement('div'); t.className = 'vundo ex' + (sticky ? ' warn' : '');
     t.innerHTML = '<span>' + msg + '</span>' + (undo ? '<button type="button">' + undoLabel + '</button>' : '');
-    if (undo) t.querySelector('button').onclick = function () { undo(); t.remove(); };
-    document.body.appendChild(t); setTimeout(function () { t.remove(); }, 7000);
+    if (undo) t.querySelector('button').onclick = function () { t.remove(); undo(); };
+    document.body.appendChild(t); if (!sticky) setTimeout(function () { t.remove(); }, 7000);   // предупреждение об отказе не исчезает само
   }
 
   /* ================= ГЛАВНЫЙ ЭКРАН ================= */
