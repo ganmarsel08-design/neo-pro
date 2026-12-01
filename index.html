@@ -3954,12 +3954,48 @@ window.__neoSaveErr = function (err, key) {
         var val = prev && E.mode !== 'rep' ? prev.replace(/\s+$/, '') + '\n\n' + body : body;
         if (first) ee.note = val; else { ee.slotNote = ee.slotNote || {}; ee.slotNote[E.slot] = val; }
         if (!saveOK(kk)) { b.textContent = '⚠ Не сохранено — скопируйте текст'; return; } lsSet('kid', kk.id);
+        // клиническая память (эксперимент, под флагом): значения этого сеанса → подтверждённые события, только для текущего интервала.
+        // Ревью #20 (P0): дневник и журнал — две записи; их исход показывается раздельно, отказ журнала не скрывается.
+        // Операция имеет устойчивый id; id событий детерминированы, поэтому повтор (кнопкой или после перезагрузки) не дублирует.
+        var M = window.__neoMemory, useCm = !!(M && M.store && M.store.recordExpress && M.store.flagOn && M.store.flagOn());
+        var label = esc(kk.label) + ': дневник ' + ddmm(E.date) + ' ' + esc(E.slot), cm = { ids: [], fail: false, op: null };
+        if (useCm) {
+          var t0 = Date.now();
+          cm.op = { op: 'xo-' + kk.id + '-' + t0, pid: kk.id, date: E.date, slot: E.slot, f: JSON.parse(JSON.stringify(E.f)), now: t0, source: (E.text || '').trim() ? 'dictation' : 'manual' };
+          try { M.store.addPending(cm.op); } catch (x) { }                // переживает перезагрузку: модуль памяти повторит при запуске
+        }
+        var record = function () {
+          var cr; try { cr = M.store.recordExpress(cm.op); } catch (x) { cr = { ok: false, error: 'exception' }; }
+          if (cr && cr.ok) { cm.ids = cr.ids || []; cm.fail = false; try { M.store.dropPending(cm.op.op); } catch (x) { } } else cm.fail = true;
+          return !cm.fail;
+        };
+        if (useCm) record();
         closeSheet(); try { if (N().rerender) N().rerender(); } catch (x) { }
-        toast('✓ ' + esc(kk.label) + ': дневник ' + ddmm(E.date) + ' ' + esc(E.slot), 'Отменить', function () {
-          var k3 = getKid(kk.id), e3 = k3.days[E.date] || (k3.days[E.date] = {});
-          if (first) { if (prev) e3.note = prev; else delete e3.note; } else { e3.slotNote = e3.slotNote || {}; if (prev) e3.slotNote[E.slot] = prev; else delete e3.slotNote[E.slot]; }
-          N().save(k3); try { N().rerender(); } catch (x) { }
-        });
+        var k0 = kk.id, d0 = E.date, s0 = E.slot;
+        var undo = function () {
+          var k3 = getKid(k0); k3.days = k3.days || {};
+          var before = JSON.stringify(k3.days[d0] === undefined ? null : k3.days[d0]), raw = null;
+          if (cm.ids.length) {                                           // 1) журнал: отмена новыми версиями, одной транзакцией
+            try { raw = M.store.raw(); } catch (x) { raw = null; }
+            var cx; try { cx = M.store.cancelIds(cm.ids, { now: cm.op.now + 1, op: cm.op.op }); } catch (x) { cx = { ok: false }; }
+            if (!cx || !cx.ok) { toast('⚠ Отмена не выполнена: клиническая память не изменилась, дневник не изменён.', 'Повторить отмену', undo, true); return; }
+          }
+          var e3 = k3.days[d0] || (k3.days[d0] = {});                    // 2) дневник
+          if (first) { if (prev) e3.note = prev; else delete e3.note; } else { e3.slotNote = e3.slotNote || {}; if (prev) e3.slotNote[s0] = prev; else delete e3.slotNote[s0]; }
+          if (!saveOK(k3)) {                                             // дневник не сохранился → вернуть всё как было
+            var bo = JSON.parse(before); if (bo === null) delete k3.days[d0]; else k3.days[d0] = bo;
+            if (raw != null) { try { M.store.restoreRaw(raw); } catch (x) { } }
+            toast('⚠ Отмена не выполнена: дневник не сохранился. Клиническая память возвращена к прежнему состоянию.', 'Повторить отмену', undo, true); return;
+          }
+          if (cm.op) { try { M.store.dropPending(cm.op.op); } catch (x) { } }   // отменённая запись не должна «дозаписаться» после перезагрузки
+          try { N().rerender(); } catch (x) { }
+          toast('Отменено: ' + label + (cm.ids.length ? ' и события клинической памяти' : ''));
+        };
+        var done = function () { toast('✓ ' + label + (useCm ? ' · ✓ клиническая память' : ''), 'Отменить', undo); };
+        var failed = function () {
+          toast('✓ Дневник сохранён: ' + label + ' · ⚠ в клиническую память НЕ записано', 'Повторить запись в память', function () { if (record()) done(); else failed(); }, true);
+        };
+        if (cm.fail) failed(); else done();
       }
     });
   }
@@ -3967,12 +4003,12 @@ window.__neoSaveErr = function (err, key) {
     try { navigator.clipboard.writeText(t); return; } catch (e) { }
     var a = document.createElement('textarea'); a.value = t; document.body.appendChild(a); a.select(); try { document.execCommand('copy'); } catch (e) { } a.remove();
   }
-  function toast(msg, undoLabel, undo) {
+  function toast(msg, undoLabel, undo, sticky) {
     var old = document.querySelector('.vundo.ex'); if (old) old.remove();
-    var t = document.createElement('div'); t.className = 'vundo ex';
+    var t = document.createElement('div'); t.className = 'vundo ex' + (sticky ? ' warn' : '');
     t.innerHTML = '<span>' + msg + '</span>' + (undo ? '<button type="button">' + undoLabel + '</button>' : '');
-    if (undo) t.querySelector('button').onclick = function () { undo(); t.remove(); };
-    document.body.appendChild(t); setTimeout(function () { t.remove(); }, 7000);
+    if (undo) t.querySelector('button').onclick = function () { t.remove(); undo(); };
+    document.body.appendChild(t); if (!sticky) setTimeout(function () { t.remove(); }, 7000);   // предупреждение об отказе не исчезает само
   }
 
   /* ================= ГЛАВНЫЙ ЭКРАН ================= */
@@ -5022,6 +5058,43 @@ window.__neoSaveErr = function (err, key) {
     return append(journal, ev);
   }
 
+  /* ---------- экспресс-дневник → события журнала ----------
+     Структурные значения, которые врач продиктовал/ввёл в ЭТОМ сеансе и сохранил кнопкой «Записать», становятся
+     подтверждёнными событиями. Время не выдумывается: событие создаётся, только если момент сохранения лежит внутри
+     выбранного интервала (тогда event_time = момент сохранения, «на момент записи»). Ретроспективная запись (прошлый
+     интервал, «весь день») — без событий, с причиной. Кормление переносится только как назначение (feeding_plan):
+     факт введения (feeding_given) из экспресс-формы не создаётся никогда. Пустое — не событие; число должно быть конечным и > 0. */
+  function posNum(x) { if (x == null || x === '') return null; var v = typeof x === 'number' ? x : parseFloat(String(x).trim().replace(',', '.')); return isFinite(v) && v > 0 && /^\s*\d+(?:[.,]\d+)?\s*$/.test(String(x)) ? v : null; }
+  function fromExpress(journal, o) {
+    o = o || {}; var j = journal || emptyJournal();
+    if (typeof o.pid !== 'string' || !o.pid || BED_RE.test(o.pid)) return { ok: false, error: 'bad_patient' };
+    var now = o.now, iv = typeof now === 'number' ? intervalOf(now) : null;
+    if (!iv || iv.shift_date !== o.date || iv.label !== o.slot) return { ok: true, journal: j, ids: [], skipped: 'not_current_interval' };
+    var f = o.f || {}, t = isoLocal(now), src = o.source === 'dictation' ? 'dictation' : 'manual', evs = [];
+    var base = function (type, data) { return { event_id: 'ex-' + fnv(o.pid + '|' + now + '|' + type + '|' + canon(data)), patient_id: o.pid, event_time: t, recorded_at: t, source: src, author: o.author == null ? null : o.author, status: 'confirmed', type: type, data: data, supersedes: null, revision: 1 }; };
+    var vit = {}, map = { hr: ['hr', '/мин'], rr: ['rr', '/мин'], spo2: ['spo2', '%'], t: ['temp', '°C'] };
+    Object.keys(map).forEach(function (k) { var v = posNum(f[k]); if (v != null) vit[map[k][0]] = { value: v, unit: map[k][1] }; });
+    if (Object.keys(vit).length) evs.push(base('vitals', { vitals: vit }));
+    if (typeof f.mode === 'string' && f.mode.trim()) {
+      var par = {}, pm = { fio2: '%', peep: 'см вод.ст.', pip: 'см вод.ст.' };
+      Object.keys(pm).forEach(function (k) { var v = posNum(f[k]); if (v != null) par[k] = { value: v, unit: pm[k] }; });
+      var d = { mode: f.mode.trim() }; if (Object.keys(par).length) d.params = par; evs.push(base('support_change', d));
+    }
+    // кормление из экспресс-формы — это НАЗНАЧЕНИЕ (объём на кормление и кратность), а не факт введения: только feeding_plan.
+    // Кратность не подставляется по умолчанию; нарастание объёма не переносится (это расписание, не одно значение).
+    var vol = posNum(f.feed);
+    if (vol != null) {
+      var fp = { volume: { value: vol, unit: 'мл' } }, q = posNum(f.feedQ);
+      if (q != null) fp.every_h = q;
+      if (f.feedRt === 'зонд') fp.route = 'зонд'; else if (f.feedRt === 'сам') fp.route = 'самостоятельно';
+      if (typeof f.feedTp === 'string' && f.feedTp.trim()) fp.formula = f.feedTp.trim();
+      evs.push(base('feeding_plan', fp));
+    }
+    var ids = [];
+    for (var i = 0; i < evs.length; i++) { var r = append(j, evs[i]); if (!r.ok) return r; j = r.journal; ids.push(evs[i].event_id); }
+    return { ok: true, journal: j, ids: ids, skipped: ids.length ? null : 'no_values' };
+  }
+
   /* ---------- миграция kid.log (журнал смены) ---------- */
   var LEGACY = { proc: 'intervention', lab: 'lab' };
   function fromKidLog(kid, journal) {
@@ -5053,13 +5126,16 @@ window.__neoSaveErr = function (err, key) {
     validateEvent: validateEvent, emptyJournal: emptyJournal, append: append, effective: effective, relevantIds: relevantIds,
     journalRevision: journalRevision, stateAt: stateAt, buildDraft: buildDraft, confirm: confirm, docStale: docStale,
     exportDoc: exportDoc, exportDraft: exportDraft, exportFinal: exportFinal, mergeJournals: mergeJournals,
-    correction: correction, cancel: cancel, fromKidLog: fromKidLog, canon: canon
+    correction: correction, cancel: cancel, fromKidLog: fromKidLog, fromExpress: fromExpress, canon: canon
   };
   if (typeof module !== 'undefined' && module.exports) { module.exports = core; return; }
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
 
   /* ====================== браузер: хранилище и интерфейс (только под флагом) ====================== */
   var KEY = 'neo.cm.v1', FLAG = 'neo.exp.memory';
+  var PENDING = 'neo.cm.pending';   // записи экспресс-дневника, ещё не попавшие в журнал (повтор при запуске)
+  function pendGet() { try { var a = JSON.parse(localStorage.getItem(PENDING) || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } }
+  function pendSet(a) { if (!a.length) localStorage.removeItem(PENDING); else localStorage.setItem(PENDING, JSON.stringify(a)); }
   function flagOn() { try { return localStorage.getItem(FLAG) === '1'; } catch (e) { return false; } }
   function load() { try { var s = localStorage.getItem(KEY); var j = s ? JSON.parse(s) : null; return j && Array.isArray(j.events) ? j : emptyJournal(); } catch (e) { return emptyJournal(); } }
   function save(j) { var s = JSON.stringify(j); localStorage.setItem(KEY, s); if (localStorage.getItem(KEY) !== s) throw new Error('verify'); }
@@ -5076,6 +5152,15 @@ window.__neoSaveErr = function (err, key) {
     correct: function (id, data, o) { return commit(function (j) { return correction(j, id, data, o || { now: Date.now() }); }); },
     confirm: function (d, rev, op, o) { return commit(function (j) { return confirm(j, d, rev, op, o || { now: Date.now() }); }); },
     syncMerge: function (incoming) { return commit(function (j) { return { ok: true, journal: mergeJournals(j, incoming) }; }); },
+    flagOn: flagOn,
+    raw: function () { return localStorage.getItem(KEY); },
+    restoreRaw: function (s) { if (s == null) localStorage.removeItem(KEY); else { localStorage.setItem(KEY, s); if (localStorage.getItem(KEY) !== s) throw new Error('verify'); } },
+    addPending: function (op) { var a = pendGet().filter(function (x) { return x.op !== op.op; }); a.push(op); pendSet(a); },
+    dropPending: function (id) { pendSet(pendGet().filter(function (x) { return x.op !== id; })); },
+    pending: function () { return pendGet(); },
+    retryPending: function () { var left = []; pendGet().forEach(function (op) { var r; try { r = store.recordExpress(op); } catch (e) { r = null; } if (!r || !r.ok) left.push(op); }); pendSet(left); return { left: left.length }; },
+    recordExpress: function (o) { if (!flagOn()) return { ok: true, ids: [], skipped: 'flag_off' }; return commit(function (j) { return fromExpress(j, o); }); },
+    cancelIds: function (ids, o) { o = o || { now: Date.now() }; return commit(function (j) { for (var i = 0; i < ids.length; i++) { var r = cancel(j, ids[i], o.op ? { now: o.now, event_id: 'cx-' + fnv(ids[i] + '|' + o.op) } : o); if (!r.ok) return r; j = r.journal; } return { ok: true, journal: j }; }); },
     migrateKid: function (kid) { return commit(function (j) { var r = fromKidLog(kid, j); return { ok: true, journal: r.journal, report: r.report }; }); },
     draft: function (pid, sd, i) { return buildDraft(load(), pid, sd, i, { now: Date.now() }); },
     exportDoc: function (id) { return exportDoc(load(), id); }
@@ -5210,6 +5295,17 @@ window.__neoSaveErr = function (err, key) {
   new MutationObserver(function () { clearTimeout(kidBtn._t); kidBtn._t = setTimeout(kidBtn, 100); }).observe(document.body, { childList: true, subtree: true });
   window.addEventListener('hashchange', function () { setTimeout(kidBtn, 170); });
   setTimeout(kidBtn, 750);
+  // восстановление после перезагрузки: незаписанные операции экспресс-дневника повторяются; остаток — явное предупреждение
+  function pendingBanner() {
+    if (!flagOn()) return;
+    var r = store.retryPending(), old = document.getElementById('cmPend'); if (old) old.remove();
+    if (!r.left) return;
+    var d = document.createElement('div'); d.id = 'cmPend'; d.className = 'vundo ex warn';
+    d.innerHTML = '<span>⚠ В клиническую память не записано записей экспресс-дневника: ' + r.left + ' (дневник сохранён)</span><button type="button">Повторить</button>';
+    d.querySelector('button').onclick = function () { d.remove(); pendingBanner(); };
+    document.body.appendChild(d);
+  }
+  setTimeout(pendingBanner, 900);
   var api = {}; Object.keys(core).forEach(function (k) { api[k] = core[k]; });
   api.store = store; api.open = openFor; api.ui = function () { return { pid: UI.pid, draft: UI.draft, doc: UI.doc, msg: UI.msg, copied: UI.copied || null, manual: UI.manual || null, lastExport: UI.lastExport, actions: clone(UI.actions) }; };
   window.__neoMemory = api;

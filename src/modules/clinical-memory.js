@@ -329,6 +329,43 @@
     return append(journal, ev);
   }
 
+  /* ---------- экспресс-дневник → события журнала ----------
+     Структурные значения, которые врач продиктовал/ввёл в ЭТОМ сеансе и сохранил кнопкой «Записать», становятся
+     подтверждёнными событиями. Время не выдумывается: событие создаётся, только если момент сохранения лежит внутри
+     выбранного интервала (тогда event_time = момент сохранения, «на момент записи»). Ретроспективная запись (прошлый
+     интервал, «весь день») — без событий, с причиной. Кормление переносится только как назначение (feeding_plan):
+     факт введения (feeding_given) из экспресс-формы не создаётся никогда. Пустое — не событие; число должно быть конечным и > 0. */
+  function posNum(x) { if (x == null || x === '') return null; var v = typeof x === 'number' ? x : parseFloat(String(x).trim().replace(',', '.')); return isFinite(v) && v > 0 && /^\s*\d+(?:[.,]\d+)?\s*$/.test(String(x)) ? v : null; }
+  function fromExpress(journal, o) {
+    o = o || {}; var j = journal || emptyJournal();
+    if (typeof o.pid !== 'string' || !o.pid || BED_RE.test(o.pid)) return { ok: false, error: 'bad_patient' };
+    var now = o.now, iv = typeof now === 'number' ? intervalOf(now) : null;
+    if (!iv || iv.shift_date !== o.date || iv.label !== o.slot) return { ok: true, journal: j, ids: [], skipped: 'not_current_interval' };
+    var f = o.f || {}, t = isoLocal(now), src = o.source === 'dictation' ? 'dictation' : 'manual', evs = [];
+    var base = function (type, data) { return { event_id: 'ex-' + fnv(o.pid + '|' + now + '|' + type + '|' + canon(data)), patient_id: o.pid, event_time: t, recorded_at: t, source: src, author: o.author == null ? null : o.author, status: 'confirmed', type: type, data: data, supersedes: null, revision: 1 }; };
+    var vit = {}, map = { hr: ['hr', '/мин'], rr: ['rr', '/мин'], spo2: ['spo2', '%'], t: ['temp', '°C'] };
+    Object.keys(map).forEach(function (k) { var v = posNum(f[k]); if (v != null) vit[map[k][0]] = { value: v, unit: map[k][1] }; });
+    if (Object.keys(vit).length) evs.push(base('vitals', { vitals: vit }));
+    if (typeof f.mode === 'string' && f.mode.trim()) {
+      var par = {}, pm = { fio2: '%', peep: 'см вод.ст.', pip: 'см вод.ст.' };
+      Object.keys(pm).forEach(function (k) { var v = posNum(f[k]); if (v != null) par[k] = { value: v, unit: pm[k] }; });
+      var d = { mode: f.mode.trim() }; if (Object.keys(par).length) d.params = par; evs.push(base('support_change', d));
+    }
+    // кормление из экспресс-формы — это НАЗНАЧЕНИЕ (объём на кормление и кратность), а не факт введения: только feeding_plan.
+    // Кратность не подставляется по умолчанию; нарастание объёма не переносится (это расписание, не одно значение).
+    var vol = posNum(f.feed);
+    if (vol != null) {
+      var fp = { volume: { value: vol, unit: 'мл' } }, q = posNum(f.feedQ);
+      if (q != null) fp.every_h = q;
+      if (f.feedRt === 'зонд') fp.route = 'зонд'; else if (f.feedRt === 'сам') fp.route = 'самостоятельно';
+      if (typeof f.feedTp === 'string' && f.feedTp.trim()) fp.formula = f.feedTp.trim();
+      evs.push(base('feeding_plan', fp));
+    }
+    var ids = [];
+    for (var i = 0; i < evs.length; i++) { var r = append(j, evs[i]); if (!r.ok) return r; j = r.journal; ids.push(evs[i].event_id); }
+    return { ok: true, journal: j, ids: ids, skipped: ids.length ? null : 'no_values' };
+  }
+
   /* ---------- миграция kid.log (журнал смены) ---------- */
   var LEGACY = { proc: 'intervention', lab: 'lab' };
   function fromKidLog(kid, journal) {
@@ -360,13 +397,16 @@
     validateEvent: validateEvent, emptyJournal: emptyJournal, append: append, effective: effective, relevantIds: relevantIds,
     journalRevision: journalRevision, stateAt: stateAt, buildDraft: buildDraft, confirm: confirm, docStale: docStale,
     exportDoc: exportDoc, exportDraft: exportDraft, exportFinal: exportFinal, mergeJournals: mergeJournals,
-    correction: correction, cancel: cancel, fromKidLog: fromKidLog, canon: canon
+    correction: correction, cancel: cancel, fromKidLog: fromKidLog, fromExpress: fromExpress, canon: canon
   };
   if (typeof module !== 'undefined' && module.exports) { module.exports = core; return; }
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
 
   /* ====================== браузер: хранилище и интерфейс (только под флагом) ====================== */
   var KEY = 'neo.cm.v1', FLAG = 'neo.exp.memory';
+  var PENDING = 'neo.cm.pending';   // записи экспресс-дневника, ещё не попавшие в журнал (повтор при запуске)
+  function pendGet() { try { var a = JSON.parse(localStorage.getItem(PENDING) || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } }
+  function pendSet(a) { if (!a.length) localStorage.removeItem(PENDING); else localStorage.setItem(PENDING, JSON.stringify(a)); }
   function flagOn() { try { return localStorage.getItem(FLAG) === '1'; } catch (e) { return false; } }
   function load() { try { var s = localStorage.getItem(KEY); var j = s ? JSON.parse(s) : null; return j && Array.isArray(j.events) ? j : emptyJournal(); } catch (e) { return emptyJournal(); } }
   function save(j) { var s = JSON.stringify(j); localStorage.setItem(KEY, s); if (localStorage.getItem(KEY) !== s) throw new Error('verify'); }
@@ -383,6 +423,15 @@
     correct: function (id, data, o) { return commit(function (j) { return correction(j, id, data, o || { now: Date.now() }); }); },
     confirm: function (d, rev, op, o) { return commit(function (j) { return confirm(j, d, rev, op, o || { now: Date.now() }); }); },
     syncMerge: function (incoming) { return commit(function (j) { return { ok: true, journal: mergeJournals(j, incoming) }; }); },
+    flagOn: flagOn,
+    raw: function () { return localStorage.getItem(KEY); },
+    restoreRaw: function (s) { if (s == null) localStorage.removeItem(KEY); else { localStorage.setItem(KEY, s); if (localStorage.getItem(KEY) !== s) throw new Error('verify'); } },
+    addPending: function (op) { var a = pendGet().filter(function (x) { return x.op !== op.op; }); a.push(op); pendSet(a); },
+    dropPending: function (id) { pendSet(pendGet().filter(function (x) { return x.op !== id; })); },
+    pending: function () { return pendGet(); },
+    retryPending: function () { var left = []; pendGet().forEach(function (op) { var r; try { r = store.recordExpress(op); } catch (e) { r = null; } if (!r || !r.ok) left.push(op); }); pendSet(left); return { left: left.length }; },
+    recordExpress: function (o) { if (!flagOn()) return { ok: true, ids: [], skipped: 'flag_off' }; return commit(function (j) { return fromExpress(j, o); }); },
+    cancelIds: function (ids, o) { o = o || { now: Date.now() }; return commit(function (j) { for (var i = 0; i < ids.length; i++) { var r = cancel(j, ids[i], o.op ? { now: o.now, event_id: 'cx-' + fnv(ids[i] + '|' + o.op) } : o); if (!r.ok) return r; j = r.journal; } return { ok: true, journal: j }; }); },
     migrateKid: function (kid) { return commit(function (j) { var r = fromKidLog(kid, j); return { ok: true, journal: r.journal, report: r.report }; }); },
     draft: function (pid, sd, i) { return buildDraft(load(), pid, sd, i, { now: Date.now() }); },
     exportDoc: function (id) { return exportDoc(load(), id); }
@@ -517,6 +566,17 @@
   new MutationObserver(function () { clearTimeout(kidBtn._t); kidBtn._t = setTimeout(kidBtn, 100); }).observe(document.body, { childList: true, subtree: true });
   window.addEventListener('hashchange', function () { setTimeout(kidBtn, 170); });
   setTimeout(kidBtn, 750);
+  // восстановление после перезагрузки: незаписанные операции экспресс-дневника повторяются; остаток — явное предупреждение
+  function pendingBanner() {
+    if (!flagOn()) return;
+    var r = store.retryPending(), old = document.getElementById('cmPend'); if (old) old.remove();
+    if (!r.left) return;
+    var d = document.createElement('div'); d.id = 'cmPend'; d.className = 'vundo ex warn';
+    d.innerHTML = '<span>⚠ В клиническую память не записано записей экспресс-дневника: ' + r.left + ' (дневник сохранён)</span><button type="button">Повторить</button>';
+    d.querySelector('button').onclick = function () { d.remove(); pendingBanner(); };
+    document.body.appendChild(d);
+  }
+  setTimeout(pendingBanner, 900);
   var api = {}; Object.keys(core).forEach(function (k) { api[k] = core[k]; });
   api.store = store; api.open = openFor; api.ui = function () { return { pid: UI.pid, draft: UI.draft, doc: UI.doc, msg: UI.msg, copied: UI.copied || null, manual: UI.manual || null, lastExport: UI.lastExport, actions: clone(UI.actions) }; };
   window.__neoMemory = api;
