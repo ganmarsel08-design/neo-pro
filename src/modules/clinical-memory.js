@@ -404,6 +404,9 @@
 
   /* ====================== браузер: хранилище и интерфейс (только под флагом) ====================== */
   var KEY = 'neo.cm.v1', FLAG = 'neo.exp.memory';
+  var PENDING = 'neo.cm.pending';   // записи экспресс-дневника, ещё не попавшие в журнал (повтор при запуске)
+  function pendGet() { try { var a = JSON.parse(localStorage.getItem(PENDING) || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } }
+  function pendSet(a) { if (!a.length) localStorage.removeItem(PENDING); else localStorage.setItem(PENDING, JSON.stringify(a)); }
   function flagOn() { try { return localStorage.getItem(FLAG) === '1'; } catch (e) { return false; } }
   function load() { try { var s = localStorage.getItem(KEY); var j = s ? JSON.parse(s) : null; return j && Array.isArray(j.events) ? j : emptyJournal(); } catch (e) { return emptyJournal(); } }
   function save(j) { var s = JSON.stringify(j); localStorage.setItem(KEY, s); if (localStorage.getItem(KEY) !== s) throw new Error('verify'); }
@@ -420,8 +423,15 @@
     correct: function (id, data, o) { return commit(function (j) { return correction(j, id, data, o || { now: Date.now() }); }); },
     confirm: function (d, rev, op, o) { return commit(function (j) { return confirm(j, d, rev, op, o || { now: Date.now() }); }); },
     syncMerge: function (incoming) { return commit(function (j) { return { ok: true, journal: mergeJournals(j, incoming) }; }); },
+    flagOn: flagOn,
+    raw: function () { return localStorage.getItem(KEY); },
+    restoreRaw: function (s) { if (s == null) localStorage.removeItem(KEY); else { localStorage.setItem(KEY, s); if (localStorage.getItem(KEY) !== s) throw new Error('verify'); } },
+    addPending: function (op) { var a = pendGet().filter(function (x) { return x.op !== op.op; }); a.push(op); pendSet(a); },
+    dropPending: function (id) { pendSet(pendGet().filter(function (x) { return x.op !== id; })); },
+    pending: function () { return pendGet(); },
+    retryPending: function () { var left = []; pendGet().forEach(function (op) { var r; try { r = store.recordExpress(op); } catch (e) { r = null; } if (!r || !r.ok) left.push(op); }); pendSet(left); return { left: left.length }; },
     recordExpress: function (o) { if (!flagOn()) return { ok: true, ids: [], skipped: 'flag_off' }; return commit(function (j) { return fromExpress(j, o); }); },
-    cancelIds: function (ids, o) { return commit(function (j) { for (var i = 0; i < ids.length; i++) { var r = cancel(j, ids[i], o || { now: Date.now() }); if (!r.ok) return r; j = r.journal; } return { ok: true, journal: j }; }); },
+    cancelIds: function (ids, o) { o = o || { now: Date.now() }; return commit(function (j) { for (var i = 0; i < ids.length; i++) { var r = cancel(j, ids[i], o.op ? { now: o.now, event_id: 'cx-' + fnv(ids[i] + '|' + o.op) } : o); if (!r.ok) return r; j = r.journal; } return { ok: true, journal: j }; }); },
     migrateKid: function (kid) { return commit(function (j) { var r = fromKidLog(kid, j); return { ok: true, journal: r.journal, report: r.report }; }); },
     draft: function (pid, sd, i) { return buildDraft(load(), pid, sd, i, { now: Date.now() }); },
     exportDoc: function (id) { return exportDoc(load(), id); }
@@ -556,6 +566,17 @@
   new MutationObserver(function () { clearTimeout(kidBtn._t); kidBtn._t = setTimeout(kidBtn, 100); }).observe(document.body, { childList: true, subtree: true });
   window.addEventListener('hashchange', function () { setTimeout(kidBtn, 170); });
   setTimeout(kidBtn, 750);
+  // восстановление после перезагрузки: незаписанные операции экспресс-дневника повторяются; остаток — явное предупреждение
+  function pendingBanner() {
+    if (!flagOn()) return;
+    var r = store.retryPending(), old = document.getElementById('cmPend'); if (old) old.remove();
+    if (!r.left) return;
+    var d = document.createElement('div'); d.id = 'cmPend'; d.className = 'vundo ex warn';
+    d.innerHTML = '<span>⚠ В клиническую память не записано записей экспресс-дневника: ' + r.left + ' (дневник сохранён)</span><button type="button">Повторить</button>';
+    d.querySelector('button').onclick = function () { d.remove(); pendingBanner(); };
+    document.body.appendChild(d);
+  }
+  setTimeout(pendingBanner, 900);
   var api = {}; Object.keys(core).forEach(function (k) { api[k] = core[k]; });
   api.store = store; api.open = openFor; api.ui = function () { return { pid: UI.pid, draft: UI.draft, doc: UI.doc, msg: UI.msg, copied: UI.copied || null, manual: UI.manual || null, lastExport: UI.lastExport, actions: clone(UI.actions) }; };
   window.__neoMemory = api;

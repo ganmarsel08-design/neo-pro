@@ -58,3 +58,97 @@ async def test_undo_cancels_events_by_new_versions(browser, base):
     live = await page.evaluate("()=>__neoMemory.effective(JSON.parse(localStorage.getItem('neo.cm.v1')), 'k1').events")
     assert live == []
     assert not errs, errs
+
+
+# ---------- ревью #20 (P0): отказ журнала или отмены не скрывается; повтор без дублей; восстановление после перезагрузки ----------
+DAY, SLOT = '2026-11-26', '15:00–18:00'
+STORED_NOTE = "()=>{const k=JSON.parse(localStorage.getItem('neo.kids')||'[]').find(x=>x.id==='k1'); return ((k&&k.days&&k.days['%s'])||{}).slotNote ? k.days['%s'].slotNote['%s']||null : null}" % (DAY, DAY, SLOT)
+LIVE = "()=>{const j=localStorage.getItem('neo.cm.v1'); return j ? __neoMemory.effective(JSON.parse(j),'k1').events.length : 0}"
+PEND = "()=>__neoMemory.store.pending().length"
+
+
+async def open_with(browser, base, patch):
+    page, errs, _ = await open_app(browser, base, KIDS, tools=False)
+    await page.evaluate("p=>{ window.__orig={rec:__neoMemory.store.recordExpress, cx:__neoMemory.store.cancelIds, save:__neo.save}; (new Function(p))(); }", patch)
+    return page, errs
+
+
+@pytest.mark.parametrize('patch', ["__neoMemory.store.recordExpress=()=>({ok:false,error:'storage'})", "__neoMemory.store.recordExpress=()=>{throw new Error('x')}"])
+async def test_journal_failure_is_visible_and_retry_has_no_duplicates(browser, base, patch):
+    page, errs = await open_with(browser, base, patch)
+    await save_interval(page)
+    msg = await page.inner_text('.vundo.ex')
+    assert 'Дневник сохранён' in msg and 'НЕ записано' in msg, msg
+    assert await page.evaluate(STORED_NOTE), 'дневник сохранён'
+    assert await events(page) == [] and await page.evaluate(PEND) == 1
+    await page.wait_for_timeout(7500); assert await page.locator('.vundo.ex').count() == 1, 'предупреждение не исчезает само'
+    await page.evaluate("()=>{__neoMemory.store.recordExpress=__orig.rec}")
+    await page.click('.vundo.ex button')
+    assert '✓ клиническая память' in await page.inner_text('.vundo.ex')
+    assert await page.evaluate(LIVE) == 3 and await page.evaluate(PEND) == 0
+    assert await page.evaluate("()=>__neoMemory.store.retryPending().left") == 0 and len(await events(page)) == 3, 'повтор без дублей'
+    assert not errs, errs
+
+
+async def test_pending_recovered_after_reload(browser, base):
+    page, errs = await open_with(browser, base, "__neoMemory.store.recordExpress=()=>{throw new Error('x')}")
+    await save_interval(page)
+    assert await page.evaluate(PEND) == 1 and await events(page) == []
+    await page.reload(); await page.wait_for_timeout(1500)
+    assert await page.evaluate(LIVE) == 3 and await page.evaluate(PEND) == 0 and await page.locator('#cmPend').count() == 0
+    await page.reload(); await page.wait_for_timeout(1500)
+    assert len(await events(page)) == 3, 'повторный запуск не дублирует'
+    assert not errs, errs
+
+
+async def test_pending_banner_when_retry_still_fails(browser, base):
+    page, errs = await open_with(browser, base, "__neoMemory.store.recordExpress=()=>({ok:false})")
+    await save_interval(page)
+    await page.evaluate("()=>{ localStorage.setItem('neo.cm.v1','{\"v\":1,\"events\":[],\"docs\":[],\"ops\":{},\"conflicts\":[]}'); }")
+    # имитация отказа хранилища после перезагрузки: события некорректного пациента не записываются
+    await page.evaluate("()=>{ const a=__neoMemory.store.pending(); a[0].pid='Кувез 3'; localStorage.setItem('neo.cm.pending', JSON.stringify(a)); }")
+    await page.reload(); await page.wait_for_timeout(1500)
+    assert 'не записано' in await page.inner_text('#cmPend')
+    assert not errs, errs
+
+
+async def test_journal_failed_then_retry_then_undo_leaves_nothing(browser, base):
+    page, errs = await open_with(browser, base, "__neoMemory.store.recordExpress=()=>({ok:false})")
+    await save_interval(page)
+    await page.evaluate("()=>{__neoMemory.store.recordExpress=__orig.rec}")
+    # повтор записи в память, затем отмена: ни дневника, ни событий, ни незаписанных операций
+    await page.click('.vundo.ex button'); await page.click('.vundo.ex button')
+    assert await page.evaluate(STORED_NOTE) is None and await page.evaluate(LIVE) == 0 and await page.evaluate(PEND) == 0
+    assert not errs, errs
+
+
+@pytest.mark.parametrize('patch', ["__neoMemory.store.cancelIds=()=>({ok:false})", "__neoMemory.store.cancelIds=()=>{throw new Error('x')}"])
+async def test_cancel_failure_changes_nothing_and_says_so(browser, base, patch):
+    page, errs, _ = await open_app(browser, base, KIDS, tools=False)
+    await save_interval(page)
+    before_events = await events(page)
+    await page.evaluate("p=>{ window.__orig={cx:__neoMemory.store.cancelIds}; (new Function(p))(); }", patch)
+    await page.click('.vundo.ex button')
+    assert 'Отмена не выполнена' in await page.inner_text('.vundo.ex')
+    assert await page.evaluate(STORED_NOTE), 'дневник не изменён'
+    assert await events(page) == before_events, 'журнал не изменён'
+    await page.evaluate("()=>{__neoMemory.store.cancelIds=__orig.cx}")
+    await page.click('.vundo.ex button')   # «Повторить отмену»
+    assert 'Отменено' in await page.inner_text('.vundo.ex')
+    assert await page.evaluate(STORED_NOTE) is None and await page.evaluate(LIVE) == 0
+    assert not errs, errs
+
+
+async def test_diary_save_failure_on_undo_restores_journal(browser, base):
+    page, errs, _ = await open_app(browser, base, KIDS, tools=False)
+    await save_interval(page)
+    before_events = await events(page)
+    await page.evaluate("()=>{ window.__origSave=__neo.save; __neo.save=()=>{ window.__neoSaveFails=(window.__neoSaveFails||0)+1; }; }")
+    await page.click('.vundo.ex button')
+    assert 'дневник не сохранился' in await page.inner_text('.vundo.ex')
+    assert await events(page) == before_events, 'отмена событий откатилась'
+    assert await page.evaluate(STORED_NOTE) and await page.evaluate("()=>!!__neo.kids().find(x=>x.id==='k1').days['%s'].slotNote['%s']" % (DAY, SLOT)), 'дневник в памяти и в хранилище прежний'
+    await page.evaluate("()=>{ __neo.save=window.__origSave; }")
+    await page.click('.vundo.ex button')
+    assert 'Отменено' in await page.inner_text('.vundo.ex') and await page.evaluate(LIVE) == 0 and await page.evaluate(STORED_NOTE) is None
+    assert not errs, errs
