@@ -88,6 +88,16 @@
   "text": "\n"
  },
  {
+  "file": "src/modules/dispatcher.js",
+  "type": "script",
+  "attrs": "id=\"dispatcher\"",
+  "minify": false
+ },
+ {
+  "type": "text",
+  "text": "\n"
+ },
+ {
   "file": "src/modules/proto-hints.js",
   "type": "script",
   "attrs": "id=\"proto-hints\"",

@@ -1,4 +1,5 @@
 """Экспресс-дневник → подтверждённые события клинической памяти (эксперимент под флагом). Синтетические данные."""
+import json
 import pytest
 from harness import open_app, kid
 
@@ -33,7 +34,8 @@ async def test_current_interval_creates_confirmed_events(browser, base):
     v = [e for e in ev if e['type'] == 'vitals'][0]
     assert v['patient_id'] == 'k1' and v['status'] == 'confirmed' and v['author'] is None and v['source'] == 'dictation'
     assert v['data']['vitals']['spo2'] == {'value': 92, 'unit': '%'} and v['data']['vitals']['hr'] == {'value': 156, 'unit': '/мин'}
-    assert v['event_time'].startswith('2026-11-26T16:0') and v['event_time'].endswith('+05:00') and v['recorded_at'] == v['event_time']
+    # время события — время осмотра врача (15:40), время записи — момент нажатия «Записать»
+    assert v['event_time'] == '2026-11-26T15:40:00+05:00' and v['recorded_at'].startswith('2026-11-26T16:0') and v['recorded_at'].endswith('+05:00')
     assert not errs, errs
 
 
@@ -53,10 +55,72 @@ async def test_flag_off_writes_nothing(browser, base):
     assert not errs, errs
 
 
-async def test_past_interval_no_events(browser, base):
+async def test_past_interval_events_at_exam_time(browser, base):
+    # прошлый интервал со временем осмотра: время наблюдения известно (осмотр 10:00) — события с этим временем
     page, errs, _ = await open_app(browser, base, KIDS, tools=False)
     await save_interval(page, slot='08:30–12:00')
-    assert await events(page) == [], 'время измерения прошлого интервала неизвестно — события не создаются'
+    ev = await events(page)
+    assert len(ev) == 3 and all(e['event_time'] == '2026-11-26T10:00:00+05:00' for e in ev), ev
+    assert all(e['recorded_at'].startswith('2026-11-26T16:0') for e in ev), ev
+    assert not errs, errs
+
+
+async def confirm_draft(page, text=None, exam='15:40'):
+    await page.evaluate("window.__neoExpress.openDrafts('k1')"); await page.wait_for_timeout(300)
+    await page.click('[data-dedit]:not([disabled])'); await page.wait_for_timeout(200)
+    if text is not None: await page.fill('[data-dtext]', text)
+    await page.fill('[data-dexam]', exam); await page.click('[data-dsave]'); await page.wait_for_selector('.vundo.ex')
+    return await page.locator('.vundo.ex').inner_text()
+
+
+async def test_confirmed_draft_writes_events_at_exam_time(browser, base):
+    page, errs, _ = await open_app(browser, base, KIDS, tools=False)
+    await save_interval(page, exam=None)
+    assert await events(page) == []
+    dr = json.loads(await page.evaluate("JSON.stringify(window.__neo.kids()[0].days['2026-11-26'].drafts['15:00–18:00'])"))
+    assert 'raw' not in dr['f'] and 'kid' not in dr['f'], 'в черновике только переносимые значения, без текста диктовки и данных пациента'
+    msg = await confirm_draft(page)
+    assert '✓ клиническая память' in msg, msg
+    ev = await events(page)
+    assert sorted(e['type'] for e in ev) == ['feeding_plan', 'support_change', 'vitals'], ev
+    assert all(e['event_time'] == '2026-11-26T15:40:00+05:00' and e['status'] == 'confirmed' and e['source'] == 'dictation' for e in ev), ev
+    assert await page.evaluate("()=>localStorage.getItem('neo.cm.pending')") in (None, '[]', '{}')
+    note = await page.evaluate("window.__neo.kids()[0].days['2026-11-26'].slotNote['15:00–18:00']")
+    assert 'Осмотр в 15:40' in note
+    assert not errs, errs
+
+
+async def test_edited_draft_writes_no_events(browser, base):
+    # врач исправил текст при подтверждении — значения сеанса могут не совпадать с записью: в память не переносятся
+    page, errs, _ = await open_app(browser, base, KIDS, tools=False)
+    await save_interval(page, exam=None)
+    msg = await confirm_draft(page, text='Состояние тяжёлое. ЧСС 170 в мин.')
+    assert 'значения не перенесены' in msg, msg
+    assert await events(page) == []
+    assert await page.evaluate("()=>localStorage.getItem('neo.cm.pending')") in (None, '[]', '{}')
+    assert not errs, errs
+
+
+async def test_confirmed_draft_flag_off_writes_nothing(browser, base):
+    page, errs, _ = await open_app(browser, base, KIDS, tools=False)
+    await save_interval(page, flag=False, exam=None)
+    msg = await confirm_draft(page)
+    assert 'клиническая память' not in msg, msg
+    assert await page.evaluate("()=>localStorage.getItem('neo.cm.v1')") is None
+    assert not errs, errs
+
+
+async def test_confirmed_draft_journal_failure_is_shown_and_retried(browser, base):
+    page, errs, _ = await open_app(browser, base, KIDS, tools=False)
+    await save_interval(page, exam=None)
+    await page.evaluate("()=>{ const s=__neoMemory.store, o=s.recordExpress; window.__cmFail=1; s.recordExpress=function(x){ if(window.__cmFail){ window.__cmFail=0; return {ok:false,error:'quota'}; } return o.call(s,x); }; }")
+    msg = await confirm_draft(page)
+    assert 'НЕ записано' in msg, msg
+    assert await events(page) == []
+    assert len(json.loads(await page.evaluate("()=>localStorage.getItem('neo.cm.pending')"))) == 1, 'операция ждёт повтора'
+    await page.click('.vundo.ex button'); await page.wait_for_timeout(200)
+    assert '✓ клиническая память' in await page.locator('.vundo.ex').inner_text()
+    assert len(await events(page)) == 3
     assert not errs, errs
 
 
