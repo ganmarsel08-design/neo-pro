@@ -2606,7 +2606,24 @@ window.__neoSaveErr = function (err, key) {
   function memOf(k, now) {
     var M = window.__neoMemory;
     if (!M || !M.store || !M.store.flagOn || !M.store.flagOn() || !M.stateAt || !M.stateText) return null;
-    try { var j = M.store.load(), st = M.stateAt(j, k.id, now + 1); return M.stateText(st); } catch (e) { return null; }
+    try { var j = M.store.load(), st = M.stateAt(j, k.id, now + 1), t = M.stateText(st); t.every_h = st.feeding_plan && st.feeding_plan.value && st.feeding_plan.value.every_h || null; return t; } catch (e) { return null; }
+  }
+  /* Кормление по назначению: если в памяти есть назначение с кратностью, а после последней отметки кормления
+     (любой: введено, частично, пропущено, отменено) прошло больше кратности + 30 мин — задача «не отмечено».
+     Без единой отметки срок не вычисляется: момент начала схемы неизвестен, он не выдумывается. */
+  var FEED_GRACE = 30;
+  function lastFeedMark(k) {
+    var a = ((k && k.fluid) || []).filter(function (x) { return x && x.kind === 'feed' && !x.void && x.date && x.hm; });
+    a.sort(function (x, y) { return (x.date + x.hm) < (y.date + y.hm) ? -1 : 1; });
+    return a.length ? a[a.length - 1] : null;
+  }
+  function feedTask(k, mem, now) {
+    if (!mem || !mem.every_h) return null;
+    var m = lastFeedMark(k); if (!m) return null;
+    var t0 = new Date(m.date + 'T' + m.hm + ':00').getTime(), due = t0 + mem.every_h * 3600000;
+    if (isNaN(t0) || now < due + FEED_GRACE * 60000) return null;
+    var d = new Date(due), hm = pad(d.getHours()) + ':' + pad(d.getMinutes());
+    return { kind: 'feed', slot: null, text: 'кормление по назначению (каждые ' + String(mem.every_h).replace('.', ',') + ' ч): после отметки в ' + m.hm + ' следующее не отмечено (ожидалось ≈' + hm + ')' };
   }
 
   /* scan: { shift, now, current, rows: [{ id, label, dol, slots, tasks, mem }], totals } */
@@ -2614,10 +2631,11 @@ window.__neoSaveErr = function (err, key) {
     o = o || {};
     var now = o.now != null ? o.now : Date.now(), cur = shiftOf(now), shift = o.shift || cur;
     var rows = (kids || []).filter(function (k) { return k && !k.out; }).map(function (k) {
-      var slots = kidSlots(k, shift, now);
-      return { id: k.id, label: k.label || '', dol: dolOf(k, shift), slots: slots, tasks: tasksOf(slots), mem: o.mem === false ? null : memOf(k, now) };
+      var slots = kidSlots(k, shift, now), mem = o.mem === false ? null : memOf(k, now), tasks = tasksOf(slots);
+      var ft = shift === cur ? feedTask(k, mem, now) : null; if (ft) tasks.push(ft);
+      return { id: k.id, label: k.label || '', dol: dolOf(k, shift), slots: slots, tasks: tasks, mem: mem };
     });
-    var totals = { kids: rows.length, confirm: 0, missing: 0, clean: 0 };
+    var totals = { kids: rows.length, confirm: 0, missing: 0, feed: 0, clean: 0 };
     rows.forEach(function (r) { r.tasks.forEach(function (t) { totals[t.kind]++; }); if (!r.tasks.length) totals.clean++; });
     return { shift: shift, now: now, current: shift === cur, rows: rows, totals: totals };
   }
@@ -2639,6 +2657,7 @@ window.__neoSaveErr = function (err, key) {
       if (r.mem) {
         if (r.mem.support) L.push('  Поддержка (последнее известное, ' + atText(r.mem.support.at) + '): ' + r.mem.support.text);
         if (r.mem.feeding) L.push('  Кормление назначено (' + atText(r.mem.feeding.at) + '): ' + r.mem.feeding.text);
+        if (r.mem.given) L.push('  Последнее отмеченное кормление (' + atText(r.mem.given.at) + '): ' + r.mem.given.text);
         if (r.mem.vitals) L.push('  Показатели (последние известные, ' + (r.mem.vitals.mixed ? 'с ' : '') + atText(r.mem.vitals.at) + '): ' + r.mem.vitals.text);
       }
       L.push(r.tasks.length ? '  Не оформлено: ' + r.tasks.map(function (t) { return t.text; }).join('; ') : '  Дневник за прошедшие интервалы оформлен');
@@ -2670,7 +2689,7 @@ window.__neoSaveErr = function (err, key) {
     J.className = 'pro-page';
     J.innerHTML = '<a class="back" href="#kids">Дети</a><h1>Диспетчер смены</h1>' +
       '<div class="card"><div class="chips">' + [[cur, 'Текущая смена'], [addDays(cur, -1), 'Прошлая']].map(function (d) { return '<button type="button" data-shift="' + d[0] + '"' + (UI.shift === d[0] ? ' aria-pressed="true"' : '') + '>' + d[1] + ' · ' + ddmm(d[0]) + ' 08:30</button>'; }).join('') + '</div>' +
-      '<p class="meta" id="dpTot">Детей: ' + S.totals.kids + ' · черновиков к подтверждению: ' + S.totals.confirm + ' · пропущенных интервалов: ' + S.totals.missing + ' · всё оформлено: ' + S.totals.clean + '</p>' +
+      '<p class="meta" id="dpTot">Детей: ' + S.totals.kids + ' · черновиков к подтверждению: ' + S.totals.confirm + ' · пропущенных интервалов: ' + S.totals.missing + (S.totals.feed ? ' · кормлений не отмечено: ' + S.totals.feed : '') + ' · всё оформлено: ' + S.totals.clean + '</p>' +
       '<div class="chips"><button type="button" id="dpOnly"' + (UI.only ? ' aria-pressed="true"' : '') + '>Только с задачами</button></div>' +
       '<p class="meta">Показано только записанное в приложении. Диспетчер ничего не назначает; «последнее известное» — не осмотр.</p>' +
       '<div class="actions"><button type="button" class="btn pro-btn" id="dpCopy">Копировать передачу дежурства</button></div></div>' +
@@ -2679,7 +2698,7 @@ window.__neoSaveErr = function (err, key) {
           (r.dol ? '<p class="meta">' + esc(dolText(r.dol)) + '</p>' : '') +
           '<div class="dp-row">' + r.slots.map(cell).join('') + '</div>' +
           (r.tasks.length ? '<ul class="dp-t">' + r.tasks.map(function (t) { return '<li class="' + t.kind + '">' + esc(t.text) + '</li>'; }).join('') + '</ul>' : '<p class="meta">Прошедшие интервалы оформлены.</p>') +
-          (r.mem ? '<p class="meta dp-m">' + [r.mem.support && ('Поддержка: ' + esc(r.mem.support.text) + ' (' + esc(atText(r.mem.support.at)) + ')'), r.mem.feeding && ('Кормление назначено: ' + esc(r.mem.feeding.text) + ' (' + esc(atText(r.mem.feeding.at)) + ')'), r.mem.vitals && ('Последние показатели: ' + esc(r.mem.vitals.text) + ' (' + (r.mem.vitals.mixed ? 'с ' : '') + esc(atText(r.mem.vitals.at)) + ')')].filter(Boolean).join('<br>') + '</p>' : '') +
+          (r.mem ? '<p class="meta dp-m">' + [r.mem.support && ('Поддержка: ' + esc(r.mem.support.text) + ' (' + esc(atText(r.mem.support.at)) + ')'), r.mem.feeding && ('Кормление назначено: ' + esc(r.mem.feeding.text) + ' (' + esc(atText(r.mem.feeding.at)) + ')'), r.mem.given && ('Последнее отмеченное кормление: ' + esc(r.mem.given.text) + ' (' + esc(atText(r.mem.given.at)) + ')'), r.mem.vitals && ('Последние показатели: ' + esc(r.mem.vitals.text) + ' (' + (r.mem.vitals.mixed ? 'с ' : '') + esc(atText(r.mem.vitals.at)) + ')')].filter(Boolean).join('<br>') + '</p>' : '') +
           (r.tasks.some(function (t) { return t.kind === 'confirm'; }) && window.__neoExpress && window.__neoExpress.openDrafts ? '<div class="actions"><button type="button" class="btn ghost" data-drafts="' + esc(r.id) + '">📝 Подтвердить черновики</button></div>' : '') +
           '</section>';
       }).join('') : '<p class="muted">' + (UI.only && S.rows.length ? 'Задач нет: всё оформлено.' : 'В отделении нет детей.') + '</p>');
@@ -2706,7 +2725,7 @@ window.__neoSaveErr = function (err, key) {
   var st = document.createElement('style');
   st.textContent = '.dp-h{display:flex;justify-content:space-between;align-items:baseline;gap:10px}.dp-h b{font-size:1.05em}.dp-row{display:grid;grid-template-columns:repeat(8,1fr);gap:3px;margin:8px 0}' +
     '.dp-c{font-size:11px;text-align:center;padding:4px 0;border-radius:6px;line-height:1.3;background:var(--line,#eee)}.dp-c.ok{background:#e3f4e8;color:#1e7a3c}.dp-c.bad{background:var(--warn-bg,#fff3e0);color:var(--warn,#a35a00);font-weight:700}.dp-c.cu{outline:2px solid var(--accent,#2b6cb0)}.dp-c.fu{opacity:.45}' +
-    '.dp-t{margin:4px 0;padding-left:18px}.dp-t li{font-size:13.5px;margin:2px 0}.dp-t li.missing{color:var(--warn,#a35a00)}.dp-done{opacity:.9;border-left:4px solid var(--green-ink,#2a9d63)}.dp-m{margin-top:6px}';
+    '.dp-t{margin:4px 0;padding-left:18px}.dp-t li{font-size:13.5px;margin:2px 0}.dp-t li.missing,.dp-t li.feed{color:var(--warn,#a35a00)}.dp-done{opacity:.9;border-left:4px solid var(--green-ink,#2a9d63)}.dp-m{margin-top:6px}';
   document.head.appendChild(st);
   new MutationObserver(function () { clearTimeout(link._t); link._t = setTimeout(link, 90); }).observe(document.body, { childList: true, subtree: true });
   window.addEventListener('hashchange', function () { setTimeout(link, 170); });
@@ -4125,7 +4144,13 @@ window.__neoSaveErr = function (err, key) {
     if (k.fluid.some(function (x) { return x.id === it.id; })) return { ok: true, it: it, dup: true };
     k.fluid.push(it);
     if (!saveOK(k)) { k.fluid = k.fluid.filter(function (x) { return x.id !== it.id; }); if (!k.fluid.length) delete k.fluid; return { ok: false, why: 'Не сохранено — память заполнена' }; }
-    return { ok: true, it: it };
+    return { ok: true, it: it, cm: cmFluid(k) };
+  }
+  // гидробаланс сохранён → отметки кормлений в клиническую память (эксперимент, под флагом). Отказ журнала не откатывает
+  // гидробаланс: он показывается, а синхронизация идемпотентно повторяется при следующем запуске приложения.
+  function cmFluid(k) {
+    var M = window.__neoMemory, st = M && M.store; if (!st || !st.syncFluid || !st.flagOn || !st.flagOn()) return 'off';
+    var r; try { r = st.syncFluid(k); } catch (e) { r = null; } return r && r.ok ? 'ok' : 'failed';
   }
   // «удаление» — только версионная отмена с причиной; история остаётся
   function fluidVoid(kid, id, reason) {
@@ -4134,7 +4159,7 @@ window.__neoSaveErr = function (err, key) {
     if (x.void) return { ok: true, dup: true };
     if (!reason || !String(reason).trim()) return { ok: false, why: 'Укажите причину отмены или исправления' };
     x.void = { at: Date.now(), reason: String(reason).trim(), by: 'express' };
-    if (saveOK(k)) return { ok: true };
+    if (saveOK(k)) return { ok: true, cm: cmFluid(k) };
     delete x.void; return { ok: false, why: 'Не сохранено — память заполнена' };
   }
   // записанный дневник хранит отпечаток источников гидробаланса; если события потом менялись — запись устарела
@@ -4387,7 +4412,9 @@ window.__neoSaveErr = function (err, key) {
         if (b.dataset.fldel) r0 = fluidVoid(E.kid, b.dataset.fldel, box.querySelector('#flWhy').value);
         else { var kd0 = box.querySelector('#flKind').value, v0 = box.querySelector('#flMl').value; r0 = fluidAdd(E.kid, { kind: kd0, date: E.date, hm: box.querySelector('#flHm').value, ml: v0, g: v0, st: box.querySelector('#flSt').value, purpose: box.querySelector('#flPu').value }); }
         if (!r0.ok) { fe.textContent = r0.why; fe.hidden = false; return; }
-        box.querySelector('#exFluid').outerHTML = fluidSec(); return;
+        box.querySelector('#exFluid').outerHTML = fluidSec();
+        if (r0.cm === 'failed') { var fe2 = box.querySelector('#flErr'); fe2.textContent = '✓ Гидробаланс сохранён · ⚠ в клиническую память НЕ записано — повтор при следующем запуске'; fe2.hidden = false; }
+        return;
       }
       if (b.dataset.dyn) { E.dyn = E.dyn === b.dataset.dyn ? '' : b.dataset.dyn; box.querySelectorAll('[data-dyn]').forEach(function (x) { if (x.dataset.dyn === E.dyn) x.setAttribute('aria-pressed', 'true'); else x.removeAttribute('aria-pressed'); }); return; }
       if (b.id === 'exAddBtn') { var pk = box.querySelector('#exPick'); pk.hidden = !pk.hidden; return; }
@@ -5559,6 +5586,8 @@ window.__neoSaveErr = function (err, key) {
         str('route', false); str('formula', false);
         if (type === 'feeding_plan' && d.every_h != null && !(typeof d.every_h === 'number' && d.every_h > 0)) errs.push('data.every_h: нужно положительное число');
         if (type === 'feeding_given' && d.every_h != null) errs.push('data.every_h: у факта кормления нет кратности (это поле плана)');
+        if (type === 'feeding_plan' && d.partial != null) errs.push('data.partial: только у факта кормления');
+        if (d.partial != null && d.partial !== true) errs.push('data.partial: только true (введено частично / прервано)');
         break;
       default: str('text', true);
     }
@@ -5650,8 +5679,9 @@ window.__neoSaveErr = function (err, key) {
   /* Краткие строки «последнее известное» для диспетчера и передачи дежурства: только подтверждённые события, с их временем.
      Это не актуальный осмотр — вызывающий обязан подписывать строки как «последнее известное». */
   function stateText(st) {
-    var out = { support: null, feeding: null, vitals: null };
+    var out = { support: null, feeding: null, vitals: null, given: null };
     if (!st) return out;
+    if (st.last_feeding_given) out.given = { text: feedText(st.last_feeding_given.value, false) + (st.last_feeding_given.value.partial ? ' (частично / прервано)' : ''), at: st.last_feeding_given.event_time };
     if (st.support) out.support = { text: supportText(st.support.value, st.support.params), at: st.support.event_time };
     if (st.feeding_plan) out.feeding = { text: feedText(st.feeding_plan.value, true), at: st.feeding_plan.event_time };
     var vs = {}, at = null, times = {};
@@ -5821,6 +5851,35 @@ window.__neoSaveErr = function (err, key) {
     return append(journal, ev);
   }
 
+  /* ---------- гидробаланс → факт кормления ----------
+     Источник — отметки кормлений в карточке ребёнка (kid.fluid, гидробаланс экспресс-дневника): «введено» и «введено
+     частично / прервано» с объёмом > 0 становятся feeding_given со временем отметки; «пропущено», «отменено», инфузии
+     и масса фактом кормления не являются. Отменённая отметка (void) → отмена события новой версией. Синхронизация
+     идемпотентна: id событий детерминированы (fl:<пациент>:<id отметки>), повтор ничего не дублирует. */
+  function fluidEventId(pid, id) { return 'fl:' + pid + ':' + id; }
+  function fromFluid(journal, kid, o) {
+    o = o || {}; var j = journal || emptyJournal(), pid = kid && kid.id, rep = { added: 0, cancelled: 0, skipped: 0 };
+    if (typeof pid !== 'string' || !pid || BED_RE.test(pid)) return { ok: false, error: 'bad_patient' };
+    var items = ((kid.fluid) || []).filter(function (x) { return x && x.kind === 'feed' && x.id; });
+    for (var i = 0; i < items.length; i++) {
+      var x = items[i], id = fluidEventId(pid, x.id), ml = typeof x.ml === 'number' ? x.ml : NaN;
+      var t = validDate(x.date) && /^\d{2}:\d{2}$/.test(x.hm || '') ? at(x.date, x.hm) : null;
+      var fact = (x.st === 'given' || x.st === 'partial') && isFinite(ml) && ml > 0 && t != null;
+      if (!fact) { rep.skipped++; continue; }
+      var have = byId(j.events, 'event_id')[id];
+      if (!have) {
+        var data = { volume: { value: ml, unit: 'мл' } }; if (x.st === 'partial') data.partial = true;
+        var ev = { event_id: id, patient_id: pid, event_time: isoLocal(t), recorded_at: typeof x.ts === 'number' ? isoLocal(x.ts) : null, source: 'manual', author: null, status: 'confirmed', type: 'feeding_given', data: data, supersedes: null, revision: 1 };
+        var r = append(j, ev); if (!r.ok) return r; j = r.journal; rep.added++; have = ev;
+      }
+      if (x.void) {
+        var cid = 'cx-' + fnv(id + '|void'), done = byId(j.events, 'event_id')[cid];
+        if (!done) { var c = cancel(j, id, { now: typeof x.void.at === 'number' ? x.void.at : o.now, event_id: cid }); if (!c.ok) return c; j = c.journal; rep.cancelled++; }
+      }
+    }
+    return { ok: true, journal: j, report: rep };
+  }
+
   /* ---------- экспресс-дневник → события журнала ----------
      Структурные значения, которые врач продиктовал/ввёл в ЭТОМ сеансе и сохранил кнопкой «Записать», становятся
      подтверждёнными событиями. Время не выдумывается: если передано время осмотра врача (o.exam, ЧЧ:ММ), оно и есть
@@ -5902,7 +5961,7 @@ window.__neoSaveErr = function (err, key) {
     validateEvent: validateEvent, emptyJournal: emptyJournal, append: append, effective: effective, relevantIds: relevantIds,
     journalRevision: journalRevision, stateAt: stateAt, stateText: stateText, buildDraft: buildDraft, confirm: confirm, docStale: docStale,
     exportDoc: exportDoc, exportDraft: exportDraft, exportFinal: exportFinal, mergeJournals: mergeJournals,
-    correction: correction, cancel: cancel, fromKidLog: fromKidLog, fromExpress: fromExpress, canon: canon
+    correction: correction, cancel: cancel, fromKidLog: fromKidLog, fromExpress: fromExpress, fromFluid: fromFluid, canon: canon
   };
   if (typeof module !== 'undefined' && module.exports) { module.exports = core; return; }
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
@@ -5935,6 +5994,7 @@ window.__neoSaveErr = function (err, key) {
     dropPending: function (id) { pendSet(pendGet().filter(function (x) { return x.op !== id; })); },
     pending: function () { return pendGet(); },
     retryPending: function () { var left = []; pendGet().forEach(function (op) { var r; try { r = store.recordExpress(op); } catch (e) { r = null; } if (!r || !r.ok) left.push(op); }); pendSet(left); return { left: left.length }; },
+    syncFluid: function (kid) { if (!flagOn()) return { ok: true, skipped: 'flag_off' }; return commit(function (j) { return fromFluid(j, kid, { now: Date.now() }); }); },
     recordExpress: function (o) { if (!flagOn()) return { ok: true, ids: [], skipped: 'flag_off' }; return commit(function (j) { return fromExpress(j, o); }); },
     cancelIds: function (ids, o) { o = o || { now: Date.now() }; return commit(function (j) { for (var i = 0; i < ids.length; i++) { var r = cancel(j, ids[i], o.op ? { now: o.now, event_id: 'cx-' + fnv(ids[i] + '|' + o.op) } : o); if (!r.ok) return r; j = r.journal; } return { ok: true, journal: j }; }); },
     migrateKid: function (kid) { return commit(function (j) { var r = fromKidLog(kid, j); return { ok: true, journal: r.journal, report: r.report }; }); },
@@ -6075,9 +6135,10 @@ window.__neoSaveErr = function (err, key) {
   function pendingBanner() {
     if (!flagOn()) return;
     var r = store.retryPending(), old = document.getElementById('cmPend'); if (old) old.remove();
-    if (!r.left) return;
+    var fl = 0; ((N().kids && N().kids()) || []).forEach(function (k) { if (k && k.fluid && k.fluid.length) { var x; try { x = store.syncFluid(k); } catch (e) { x = null; } if (!x || !x.ok) fl++; } });  // отметки кормлений, не попавшие в журнал раньше
+    if (!r.left && !fl) return;
     var d = document.createElement('div'); d.id = 'cmPend'; d.className = 'vundo ex warn';
-    d.innerHTML = '<span>⚠ В клиническую память не записано записей экспресс-дневника: ' + r.left + ' (дневник сохранён)</span><button type="button">Повторить</button>';
+    d.innerHTML = '<span>⚠ В клиническую память не записано: ' + [r.left ? 'записей экспресс-дневника — ' + r.left : '', fl ? 'кормлений гидробаланса — у ' + fl + ' дет.' : ''].filter(Boolean).join('; ') + ' (дневник и гидробаланс сохранены)</span><button type="button">Повторить</button>';
     d.querySelector('button').onclick = function () { d.remove(); pendingBanner(); };
     document.body.appendChild(d);
   }

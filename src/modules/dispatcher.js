@@ -59,7 +59,24 @@
   function memOf(k, now) {
     var M = window.__neoMemory;
     if (!M || !M.store || !M.store.flagOn || !M.store.flagOn() || !M.stateAt || !M.stateText) return null;
-    try { var j = M.store.load(), st = M.stateAt(j, k.id, now + 1); return M.stateText(st); } catch (e) { return null; }
+    try { var j = M.store.load(), st = M.stateAt(j, k.id, now + 1), t = M.stateText(st); t.every_h = st.feeding_plan && st.feeding_plan.value && st.feeding_plan.value.every_h || null; return t; } catch (e) { return null; }
+  }
+  /* Кормление по назначению: если в памяти есть назначение с кратностью, а после последней отметки кормления
+     (любой: введено, частично, пропущено, отменено) прошло больше кратности + 30 мин — задача «не отмечено».
+     Без единой отметки срок не вычисляется: момент начала схемы неизвестен, он не выдумывается. */
+  var FEED_GRACE = 30;
+  function lastFeedMark(k) {
+    var a = ((k && k.fluid) || []).filter(function (x) { return x && x.kind === 'feed' && !x.void && x.date && x.hm; });
+    a.sort(function (x, y) { return (x.date + x.hm) < (y.date + y.hm) ? -1 : 1; });
+    return a.length ? a[a.length - 1] : null;
+  }
+  function feedTask(k, mem, now) {
+    if (!mem || !mem.every_h) return null;
+    var m = lastFeedMark(k); if (!m) return null;
+    var t0 = new Date(m.date + 'T' + m.hm + ':00').getTime(), due = t0 + mem.every_h * 3600000;
+    if (isNaN(t0) || now < due + FEED_GRACE * 60000) return null;
+    var d = new Date(due), hm = pad(d.getHours()) + ':' + pad(d.getMinutes());
+    return { kind: 'feed', slot: null, text: 'кормление по назначению (каждые ' + String(mem.every_h).replace('.', ',') + ' ч): после отметки в ' + m.hm + ' следующее не отмечено (ожидалось ≈' + hm + ')' };
   }
 
   /* scan: { shift, now, current, rows: [{ id, label, dol, slots, tasks, mem }], totals } */
@@ -67,10 +84,11 @@
     o = o || {};
     var now = o.now != null ? o.now : Date.now(), cur = shiftOf(now), shift = o.shift || cur;
     var rows = (kids || []).filter(function (k) { return k && !k.out; }).map(function (k) {
-      var slots = kidSlots(k, shift, now);
-      return { id: k.id, label: k.label || '', dol: dolOf(k, shift), slots: slots, tasks: tasksOf(slots), mem: o.mem === false ? null : memOf(k, now) };
+      var slots = kidSlots(k, shift, now), mem = o.mem === false ? null : memOf(k, now), tasks = tasksOf(slots);
+      var ft = shift === cur ? feedTask(k, mem, now) : null; if (ft) tasks.push(ft);
+      return { id: k.id, label: k.label || '', dol: dolOf(k, shift), slots: slots, tasks: tasks, mem: mem };
     });
-    var totals = { kids: rows.length, confirm: 0, missing: 0, clean: 0 };
+    var totals = { kids: rows.length, confirm: 0, missing: 0, feed: 0, clean: 0 };
     rows.forEach(function (r) { r.tasks.forEach(function (t) { totals[t.kind]++; }); if (!r.tasks.length) totals.clean++; });
     return { shift: shift, now: now, current: shift === cur, rows: rows, totals: totals };
   }
@@ -92,6 +110,7 @@
       if (r.mem) {
         if (r.mem.support) L.push('  Поддержка (последнее известное, ' + atText(r.mem.support.at) + '): ' + r.mem.support.text);
         if (r.mem.feeding) L.push('  Кормление назначено (' + atText(r.mem.feeding.at) + '): ' + r.mem.feeding.text);
+        if (r.mem.given) L.push('  Последнее отмеченное кормление (' + atText(r.mem.given.at) + '): ' + r.mem.given.text);
         if (r.mem.vitals) L.push('  Показатели (последние известные, ' + (r.mem.vitals.mixed ? 'с ' : '') + atText(r.mem.vitals.at) + '): ' + r.mem.vitals.text);
       }
       L.push(r.tasks.length ? '  Не оформлено: ' + r.tasks.map(function (t) { return t.text; }).join('; ') : '  Дневник за прошедшие интервалы оформлен');
@@ -123,7 +142,7 @@
     J.className = 'pro-page';
     J.innerHTML = '<a class="back" href="#kids">Дети</a><h1>Диспетчер смены</h1>' +
       '<div class="card"><div class="chips">' + [[cur, 'Текущая смена'], [addDays(cur, -1), 'Прошлая']].map(function (d) { return '<button type="button" data-shift="' + d[0] + '"' + (UI.shift === d[0] ? ' aria-pressed="true"' : '') + '>' + d[1] + ' · ' + ddmm(d[0]) + ' 08:30</button>'; }).join('') + '</div>' +
-      '<p class="meta" id="dpTot">Детей: ' + S.totals.kids + ' · черновиков к подтверждению: ' + S.totals.confirm + ' · пропущенных интервалов: ' + S.totals.missing + ' · всё оформлено: ' + S.totals.clean + '</p>' +
+      '<p class="meta" id="dpTot">Детей: ' + S.totals.kids + ' · черновиков к подтверждению: ' + S.totals.confirm + ' · пропущенных интервалов: ' + S.totals.missing + (S.totals.feed ? ' · кормлений не отмечено: ' + S.totals.feed : '') + ' · всё оформлено: ' + S.totals.clean + '</p>' +
       '<div class="chips"><button type="button" id="dpOnly"' + (UI.only ? ' aria-pressed="true"' : '') + '>Только с задачами</button></div>' +
       '<p class="meta">Показано только записанное в приложении. Диспетчер ничего не назначает; «последнее известное» — не осмотр.</p>' +
       '<div class="actions"><button type="button" class="btn pro-btn" id="dpCopy">Копировать передачу дежурства</button></div></div>' +
@@ -132,7 +151,7 @@
           (r.dol ? '<p class="meta">' + esc(dolText(r.dol)) + '</p>' : '') +
           '<div class="dp-row">' + r.slots.map(cell).join('') + '</div>' +
           (r.tasks.length ? '<ul class="dp-t">' + r.tasks.map(function (t) { return '<li class="' + t.kind + '">' + esc(t.text) + '</li>'; }).join('') + '</ul>' : '<p class="meta">Прошедшие интервалы оформлены.</p>') +
-          (r.mem ? '<p class="meta dp-m">' + [r.mem.support && ('Поддержка: ' + esc(r.mem.support.text) + ' (' + esc(atText(r.mem.support.at)) + ')'), r.mem.feeding && ('Кормление назначено: ' + esc(r.mem.feeding.text) + ' (' + esc(atText(r.mem.feeding.at)) + ')'), r.mem.vitals && ('Последние показатели: ' + esc(r.mem.vitals.text) + ' (' + (r.mem.vitals.mixed ? 'с ' : '') + esc(atText(r.mem.vitals.at)) + ')')].filter(Boolean).join('<br>') + '</p>' : '') +
+          (r.mem ? '<p class="meta dp-m">' + [r.mem.support && ('Поддержка: ' + esc(r.mem.support.text) + ' (' + esc(atText(r.mem.support.at)) + ')'), r.mem.feeding && ('Кормление назначено: ' + esc(r.mem.feeding.text) + ' (' + esc(atText(r.mem.feeding.at)) + ')'), r.mem.given && ('Последнее отмеченное кормление: ' + esc(r.mem.given.text) + ' (' + esc(atText(r.mem.given.at)) + ')'), r.mem.vitals && ('Последние показатели: ' + esc(r.mem.vitals.text) + ' (' + (r.mem.vitals.mixed ? 'с ' : '') + esc(atText(r.mem.vitals.at)) + ')')].filter(Boolean).join('<br>') + '</p>' : '') +
           (r.tasks.some(function (t) { return t.kind === 'confirm'; }) && window.__neoExpress && window.__neoExpress.openDrafts ? '<div class="actions"><button type="button" class="btn ghost" data-drafts="' + esc(r.id) + '">📝 Подтвердить черновики</button></div>' : '') +
           '</section>';
       }).join('') : '<p class="muted">' + (UI.only && S.rows.length ? 'Задач нет: всё оформлено.' : 'В отделении нет детей.') + '</p>');
@@ -159,7 +178,7 @@
   var st = document.createElement('style');
   st.textContent = '.dp-h{display:flex;justify-content:space-between;align-items:baseline;gap:10px}.dp-h b{font-size:1.05em}.dp-row{display:grid;grid-template-columns:repeat(8,1fr);gap:3px;margin:8px 0}' +
     '.dp-c{font-size:11px;text-align:center;padding:4px 0;border-radius:6px;line-height:1.3;background:var(--line,#eee)}.dp-c.ok{background:#e3f4e8;color:#1e7a3c}.dp-c.bad{background:var(--warn-bg,#fff3e0);color:var(--warn,#a35a00);font-weight:700}.dp-c.cu{outline:2px solid var(--accent,#2b6cb0)}.dp-c.fu{opacity:.45}' +
-    '.dp-t{margin:4px 0;padding-left:18px}.dp-t li{font-size:13.5px;margin:2px 0}.dp-t li.missing{color:var(--warn,#a35a00)}.dp-done{opacity:.9;border-left:4px solid var(--green-ink,#2a9d63)}.dp-m{margin-top:6px}';
+    '.dp-t{margin:4px 0;padding-left:18px}.dp-t li{font-size:13.5px;margin:2px 0}.dp-t li.missing,.dp-t li.feed{color:var(--warn,#a35a00)}.dp-done{opacity:.9;border-left:4px solid var(--green-ink,#2a9d63)}.dp-m{margin-top:6px}';
   document.head.appendChild(st);
   new MutationObserver(function () { clearTimeout(link._t); link._t = setTimeout(link, 90); }).observe(document.body, { childList: true, subtree: true });
   window.addEventListener('hashchange', function () { setTimeout(link, 170); });

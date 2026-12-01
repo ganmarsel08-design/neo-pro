@@ -81,6 +81,8 @@
         str('route', false); str('formula', false);
         if (type === 'feeding_plan' && d.every_h != null && !(typeof d.every_h === 'number' && d.every_h > 0)) errs.push('data.every_h: нужно положительное число');
         if (type === 'feeding_given' && d.every_h != null) errs.push('data.every_h: у факта кормления нет кратности (это поле плана)');
+        if (type === 'feeding_plan' && d.partial != null) errs.push('data.partial: только у факта кормления');
+        if (d.partial != null && d.partial !== true) errs.push('data.partial: только true (введено частично / прервано)');
         break;
       default: str('text', true);
     }
@@ -172,8 +174,9 @@
   /* Краткие строки «последнее известное» для диспетчера и передачи дежурства: только подтверждённые события, с их временем.
      Это не актуальный осмотр — вызывающий обязан подписывать строки как «последнее известное». */
   function stateText(st) {
-    var out = { support: null, feeding: null, vitals: null };
+    var out = { support: null, feeding: null, vitals: null, given: null };
     if (!st) return out;
+    if (st.last_feeding_given) out.given = { text: feedText(st.last_feeding_given.value, false) + (st.last_feeding_given.value.partial ? ' (частично / прервано)' : ''), at: st.last_feeding_given.event_time };
     if (st.support) out.support = { text: supportText(st.support.value, st.support.params), at: st.support.event_time };
     if (st.feeding_plan) out.feeding = { text: feedText(st.feeding_plan.value, true), at: st.feeding_plan.event_time };
     var vs = {}, at = null, times = {};
@@ -343,6 +346,35 @@
     return append(journal, ev);
   }
 
+  /* ---------- гидробаланс → факт кормления ----------
+     Источник — отметки кормлений в карточке ребёнка (kid.fluid, гидробаланс экспресс-дневника): «введено» и «введено
+     частично / прервано» с объёмом > 0 становятся feeding_given со временем отметки; «пропущено», «отменено», инфузии
+     и масса фактом кормления не являются. Отменённая отметка (void) → отмена события новой версией. Синхронизация
+     идемпотентна: id событий детерминированы (fl:<пациент>:<id отметки>), повтор ничего не дублирует. */
+  function fluidEventId(pid, id) { return 'fl:' + pid + ':' + id; }
+  function fromFluid(journal, kid, o) {
+    o = o || {}; var j = journal || emptyJournal(), pid = kid && kid.id, rep = { added: 0, cancelled: 0, skipped: 0 };
+    if (typeof pid !== 'string' || !pid || BED_RE.test(pid)) return { ok: false, error: 'bad_patient' };
+    var items = ((kid.fluid) || []).filter(function (x) { return x && x.kind === 'feed' && x.id; });
+    for (var i = 0; i < items.length; i++) {
+      var x = items[i], id = fluidEventId(pid, x.id), ml = typeof x.ml === 'number' ? x.ml : NaN;
+      var t = validDate(x.date) && /^\d{2}:\d{2}$/.test(x.hm || '') ? at(x.date, x.hm) : null;
+      var fact = (x.st === 'given' || x.st === 'partial') && isFinite(ml) && ml > 0 && t != null;
+      if (!fact) { rep.skipped++; continue; }
+      var have = byId(j.events, 'event_id')[id];
+      if (!have) {
+        var data = { volume: { value: ml, unit: 'мл' } }; if (x.st === 'partial') data.partial = true;
+        var ev = { event_id: id, patient_id: pid, event_time: isoLocal(t), recorded_at: typeof x.ts === 'number' ? isoLocal(x.ts) : null, source: 'manual', author: null, status: 'confirmed', type: 'feeding_given', data: data, supersedes: null, revision: 1 };
+        var r = append(j, ev); if (!r.ok) return r; j = r.journal; rep.added++; have = ev;
+      }
+      if (x.void) {
+        var cid = 'cx-' + fnv(id + '|void'), done = byId(j.events, 'event_id')[cid];
+        if (!done) { var c = cancel(j, id, { now: typeof x.void.at === 'number' ? x.void.at : o.now, event_id: cid }); if (!c.ok) return c; j = c.journal; rep.cancelled++; }
+      }
+    }
+    return { ok: true, journal: j, report: rep };
+  }
+
   /* ---------- экспресс-дневник → события журнала ----------
      Структурные значения, которые врач продиктовал/ввёл в ЭТОМ сеансе и сохранил кнопкой «Записать», становятся
      подтверждёнными событиями. Время не выдумывается: если передано время осмотра врача (o.exam, ЧЧ:ММ), оно и есть
@@ -424,7 +456,7 @@
     validateEvent: validateEvent, emptyJournal: emptyJournal, append: append, effective: effective, relevantIds: relevantIds,
     journalRevision: journalRevision, stateAt: stateAt, stateText: stateText, buildDraft: buildDraft, confirm: confirm, docStale: docStale,
     exportDoc: exportDoc, exportDraft: exportDraft, exportFinal: exportFinal, mergeJournals: mergeJournals,
-    correction: correction, cancel: cancel, fromKidLog: fromKidLog, fromExpress: fromExpress, canon: canon
+    correction: correction, cancel: cancel, fromKidLog: fromKidLog, fromExpress: fromExpress, fromFluid: fromFluid, canon: canon
   };
   if (typeof module !== 'undefined' && module.exports) { module.exports = core; return; }
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
@@ -457,6 +489,7 @@
     dropPending: function (id) { pendSet(pendGet().filter(function (x) { return x.op !== id; })); },
     pending: function () { return pendGet(); },
     retryPending: function () { var left = []; pendGet().forEach(function (op) { var r; try { r = store.recordExpress(op); } catch (e) { r = null; } if (!r || !r.ok) left.push(op); }); pendSet(left); return { left: left.length }; },
+    syncFluid: function (kid) { if (!flagOn()) return { ok: true, skipped: 'flag_off' }; return commit(function (j) { return fromFluid(j, kid, { now: Date.now() }); }); },
     recordExpress: function (o) { if (!flagOn()) return { ok: true, ids: [], skipped: 'flag_off' }; return commit(function (j) { return fromExpress(j, o); }); },
     cancelIds: function (ids, o) { o = o || { now: Date.now() }; return commit(function (j) { for (var i = 0; i < ids.length; i++) { var r = cancel(j, ids[i], o.op ? { now: o.now, event_id: 'cx-' + fnv(ids[i] + '|' + o.op) } : o); if (!r.ok) return r; j = r.journal; } return { ok: true, journal: j }; }); },
     migrateKid: function (kid) { return commit(function (j) { var r = fromKidLog(kid, j); return { ok: true, journal: r.journal, report: r.report }; }); },
@@ -597,9 +630,10 @@
   function pendingBanner() {
     if (!flagOn()) return;
     var r = store.retryPending(), old = document.getElementById('cmPend'); if (old) old.remove();
-    if (!r.left) return;
+    var fl = 0; ((N().kids && N().kids()) || []).forEach(function (k) { if (k && k.fluid && k.fluid.length) { var x; try { x = store.syncFluid(k); } catch (e) { x = null; } if (!x || !x.ok) fl++; } });  // отметки кормлений, не попавшие в журнал раньше
+    if (!r.left && !fl) return;
     var d = document.createElement('div'); d.id = 'cmPend'; d.className = 'vundo ex warn';
-    d.innerHTML = '<span>⚠ В клиническую память не записано записей экспресс-дневника: ' + r.left + ' (дневник сохранён)</span><button type="button">Повторить</button>';
+    d.innerHTML = '<span>⚠ В клиническую память не записано: ' + [r.left ? 'записей экспресс-дневника — ' + r.left : '', fl ? 'кормлений гидробаланса — у ' + fl + ' дет.' : ''].filter(Boolean).join('; ') + ' (дневник и гидробаланс сохранены)</span><button type="button">Повторить</button>';
     d.querySelector('button').onclick = function () { d.remove(); pendingBanner(); };
     document.body.appendChild(d);
   }
