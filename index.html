@@ -3093,6 +3093,8 @@ window.__neoSaveErr = function (err, key) {
 
   var TYPES = [
     { k: 'adm', l: 'Поступил', ph: 'Откуда, как поступил, состояние — по желанию', q: [] },
+    { k: 'wors', l: '⚠ Ухудшение', ph: 'Что случилось: апноэ, брадикардия до …, десатурация до …', q: ['Апноэ', 'Брадикардия', 'Десатурация', 'Судороги', 'Срыгивание', 'Вздутие живота', 'Беспокойство', 'Угнетение'],
+      m: ['Тактильная стимуляция', 'Санация ВДП', 'Санация ЭТТ', 'Увеличение FiO2', 'Вентиляция мешком и маской', 'Кормление приостановлено', 'Купировано', 'Сохраняется', 'Доложено ответственному врачу'] },
     { k: 'rx', l: 'Назначил', ph: 'Препарат, доза, путь, кратность — как назначили', q: [] },
     { k: 'rxoff', l: 'Отменил', ph: 'Что отменили', q: [] },
     { k: 'chg', l: 'Изменил', ph: 'Что изменили: параметры ИВЛ, дозу, скорость инфузии…', q: [] },
@@ -3118,6 +3120,7 @@ window.__neoSaveErr = function (err, key) {
     var x = lowerFirst(clean(it.text)), body;
     switch (it.type) {
       case 'adm': body = 'поступил в ОРИТН' + (x ? ': ' + x : ''); break;
+      case 'wors': body = 'ухудшение: ' + x; break;
       case 'rx': body = 'назначено: ' + x; break;
       case 'rxoff': body = 'отменено: ' + x; break;
       case 'chg': body = 'изменено: ' + x; break;
@@ -3256,13 +3259,39 @@ window.__neoSaveErr = function (err, key) {
     return s;
   }
 
+  /* ---------- ухудшение: хронология мероприятий ----------
+     Шаги (время + что сделано / исход) складываются в текст события по порядку: «апноэ; в 14:22 тактильная
+     стимуляция; в 14:25 купировано». Время каждого шага вводит врач; ничего не подставляется и не оценивается. */
+  function relMin(hm) { var m = /^(\d\d):(\d\d)$/.exec(hm || ''); if (!m || +m[1] > 23 || +m[2] > 59) return null; var v = +m[1] * 60 + +m[2]; return v < 510 ? v + 1440 : v; } // сутки 08:30 → 08:30
+  function checkSteps(hm0, steps) {
+    var prev = relMin(hm0); if (prev == null) return 'Укажите время начала ухудшения.';
+    for (var i = 0; i < steps.length; i++) {
+      var st = steps[i], m = relMin(st.hm);
+      if (!clean(st.text)) return 'Шаг ' + (i + 1) + ': напишите, что сделано или каков исход (или удалите шаг).';
+      if (m == null) return 'Шаг ' + (i + 1) + ': укажите время.';
+      if (m < prev) return 'Шаг ' + (i + 1) + ' (' + st.hm + ') раньше предыдущего — проверьте хронологию.';
+      prev = m;
+    }
+    return null;
+  }
+  function composeWorse(text, steps) {
+    return clean(text) + steps.map(function (st) { return '; в ' + st.hm + ' ' + lowerFirst(clean(st.text)); }).join('');
+  }
+  function stepsHTML(T) {
+    return '<p class="meta sl-l">Мероприятия и исход — по времени</p>' +
+      S.steps.map(function (st, i) { return '<div class="sl-step"><input type="time" data-sh="' + i + '" value="' + esc(st.hm) + '"><input type="text" class="ctext" data-st="' + i + '" value="' + esc(st.text) + '" placeholder="Что сделано или исход"><button type="button" class="sl-x" data-sdel="' + i + '" aria-label="Удалить шаг">✕</button></div>'; }).join('') +
+      '<div class="chips sl-q">' + T.m.map(function (q, i) { return '<button type="button" data-m="' + i + '">' + esc(q) + '</button>'; }).join('') + '</div>' +
+      '<div class="actions"><button type="button" class="btn ghost" data-sadd>＋ Шаг со временем</button></div>';
+  }
+  function focusStep(i) { var el = document.querySelector('[data-st="' + i + '"]'); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }
+
   /* ================= ЗАПИСАТЬ СОБЫТИЕ ================= */
   var S = null;
   function openAdd(edit, pre) {
     var kids = kidsList();
-    S = { kid: '', type: lsGet('type') || 'rx', hm: nowHM(), date: today(), text: '', edit: null, justs: {}, jr: '' };
+    S = { kid: '', type: lsGet('type') || 'rx', hm: nowHM(), date: today(), text: '', edit: null, justs: {}, jr: '', steps: [] };
     if (edit) { S.kid = edit.kid; S.type = edit.it.type; S.hm = edit.it.hm; S.date = edit.it.date; S.text = edit.it.text; S.edit = edit; (edit.it.just || []).forEach(function (j) { S.justs[j.rule] = j; }); }
-    else if (pre) { S.kid = pre.kid || ''; S.type = pre.type || S.type; S.text = pre.text || ''; S.jr = pre.jr || ''; }
+    else if (pre) { S.kid = pre.kid || ''; S.type = pre.type || S.type; S.text = pre.text || ''; S.jr = pre.jr || ''; if (pre.type === 'wors' && !pre.kid) { var hk = (/^#kid-(.+)$/.exec(location.hash) || [])[1]; S.kid = kids.some(function (k) { return k.id === hk; }) ? hk : (kids.length === 1 ? kids[0].id : ''); } }
     else {
       // ребёнок подставляется, только если открыта его карточка (или он один); прошлый выбор молча не переносится
       var here = (/^#kid-(.+)$/.exec(location.hash) || [])[1];
@@ -3271,7 +3300,7 @@ window.__neoSaveErr = function (err, key) {
     renderAdd();
   }
   function renderAdd() {
-    var kids = kidsList(), T = TL[S.type] || TYPES[1], tdy = today(), yst = N().prev(tdy);
+    var kids = kidsList(), T = TL[S.type] || TL.rx, tdy = today(), yst = N().prev(tdy);
     if (S.edit && !kids.some(function (k) { return k.id === S.edit.kid; })) { var ek = getKid(S.edit.kid); if (ek) kids = [ek].concat(kids); }
     var html = '<div class="sl-h"><b>' + (S.edit ? 'Правка события' : 'Новое событие') + '</b><span>' + (S.edit ? '' : '<button type="button" class="sl-lnk" data-dict>🎙 Диктовкой</button>') + '<button type="button" class="sl-x" data-close aria-label="Закрыть">✕</button></span></div>' +
       (kids.length ? '' : '<p class="pill warn">В отделении нет детей. Сначала добавьте ребёнка.</p>') +
@@ -3281,6 +3310,7 @@ window.__neoSaveErr = function (err, key) {
       '<div class="sl-time"><label class="f"><span>Время</span><span class="inp"><input type="time" id="slTime" value="' + esc(S.hm) + '"></span></label>' +
       '<div class="chips sl-dates">' + [[tdy, 'Сегодня'], [yst, 'Вчера']].map(function (d) { return '<button type="button" data-date="' + d[0] + '"' + (S.date === d[0] ? ' aria-pressed="true"' : '') + '>' + d[1] + ' · ' + ddmm(d[0]) + '</button>'; }).join('') + '</div></div>' +
       '<label class="f sl-f"><span>' + (S.type === 'adm' ? 'Подробности (по желанию)' : 'Текст события') + '</span><textarea class="ctext" id="slText" rows="2" placeholder="' + esc(T.ph) + '">' + esc(S.text) + '</textarea></label>' +
+      (S.type === 'wors' ? stepsHTML(T) : '') +
       '<p class="meta sl-hint">Названия и дозы записываются как введены — проверьте их перед сохранением. Голосом: микрофон на клавиатуре телефона.</p>' +
       (S.jr ? '<p class="pill info">Запись-обоснование: попадёт в дневник и закроет напоминание в карточке ребёнка.</p>' : '') +
       '<div id="slHints" class="sl-hints"></div>' +
@@ -3299,6 +3329,7 @@ window.__neoSaveErr = function (err, key) {
     drawHints();
     var dh = function () { clearTimeout(dh._t); dh._t = setTimeout(drawHints, 350); };
     ta.addEventListener('input', function () { S.text = ta.value; dh(); });
+    box.addEventListener('input', function (e) { var t = e.target; if (t.dataset.sh != null) S.steps[+t.dataset.sh].hm = t.value; if (t.dataset.st != null) S.steps[+t.dataset.st].text = t.value; });
     sh.querySelector('#slTime').addEventListener('input', function (e) { S.hm = e.target.value || S.hm; dh(); });
     box.addEventListener('click', function (e) {
       var b = e.target.closest('button'); if (!b) return;
@@ -3309,8 +3340,18 @@ window.__neoSaveErr = function (err, key) {
       if (b.dataset.date) { S.date = b.dataset.date; renderAdd(); return; }
       if (b.dataset.q != null) {
         var q = TL[S.type].q[+b.dataset.q];
+        if (S.type === 'wors' && S.text && S.text.trim()) q = lowerFirst(q);
         S.text = S.text && !/[.,:;]$/.test(S.text.trim()) ? S.text.trim() + ', ' + q : (S.text ? S.text + ' ' : '') + q;
         renderAdd(); var t2 = document.getElementById('slText'); t2.focus(); t2.setSelectionRange(t2.value.length, t2.value.length); return;
+      }
+      if (b.hasAttribute('data-sadd')) { S.text = ta.value; S.steps.push({ hm: nowHM(), text: '' }); renderAdd(); focusStep(S.steps.length - 1); return; }
+      if (b.dataset.sdel != null) { S.text = ta.value; S.steps.splice(+b.dataset.sdel, 1); renderAdd(); return; }
+      if (b.dataset.m != null) {
+        // мероприятие/исход — к последнему шагу; если шагов нет — новый шаг с текущим временем
+        S.text = ta.value; var mv = TL.wors.m[+b.dataset.m], last = S.steps[S.steps.length - 1];
+        if (!last) S.steps.push(last = { hm: nowHM(), text: '' });
+        last.text = last.text && last.text.trim() ? last.text.trim().replace(/[.,;]$/, '') + ', ' + lowerFirst(mv) : mv;
+        renderAdd(); focusStep(S.steps.length - 1); return;
       }
       if (b.id === 'slToLog') { openLog(); return; }
       if (b.id === 'slSave' || b.id === 'slSaveMore') save(b.id === 'slSaveMore');
@@ -3321,6 +3362,10 @@ window.__neoSaveErr = function (err, key) {
       if (!S.kid) return bad('Выберите ребёнка.');
       if (!/^\d\d:\d\d$/.test(S.hm)) return bad('Укажите время.');
       if (S.type !== 'adm' && !clean(S.text)) return bad('Напишите, что именно произошло.');
+      if (S.type === 'wors' && S.steps.length) {
+        var sc = checkSteps(S.hm, S.steps); if (sc) return bad(sc);
+        S.text = composeWorse(S.text, S.steps);
+      }
       drawHints();
       var live = {}; (S.hints || []).forEach(function (h) { if (h.st !== 'ok') live[h.rule] = 1; });
       var just = Object.keys(S.justs).filter(function (r) { return live[r]; }).map(function (r) { return S.justs[r]; });
@@ -3332,9 +3377,9 @@ window.__neoSaveErr = function (err, key) {
         if (S.edit.dict) openDictate(); else if (S.edit.back) openLog(); return;
       }
       var it = addEvent(S.kid, o); if (!it) return bad('Не удалось сохранить: ребёнок не найден.');
-      lsSet('kid', S.kid); lsSet('type', S.type); refresh();
+      lsSet('kid', S.kid); if (S.type !== 'wors') lsSet('type', S.type); refresh();
       if (it.unsaved) { toast('⚠ ' + esc(nm) + ': НЕ сохранено на телефоне — память заполнена.'); return; }
-      if (more) { S.text = ''; S.hm = nowHM(); S.date = today(); renderAdd(); toast('✓ ' + esc(nm) + ': записано в ' + it.hm); return; }
+      if (more) { S.text = ''; S.steps = []; S.hm = nowHM(); S.date = today(); renderAdd(); toast('✓ ' + esc(nm) + ': записано в ' + it.hm); return; }
       var kidId = S.kid;
       closeSheet();
       toast('✓ ' + esc(nm) + ': записано в ' + it.hm + ' → дневник ' + esc(it.slot), 'Отменить', function () { undoSaved([{ kid: kidId, id: it.id }]); });
@@ -3776,17 +3821,19 @@ window.__neoSaveErr = function (err, key) {
     if (location.hash !== '#kids' && location.hash !== '') return;
     var strip = document.querySelector('.pro-strip'); if (!strip || document.getElementById('slLink')) return;
     var bar = document.createElement('div'); bar.id = 'slLink'; bar.className = 'actions rd-links';
-    bar.innerHTML = '<button type="button" class="btn pro-btn" id="slDictBtn">🎙 Диктовка по детям</button><button type="button" class="btn ghost" id="slOpen">＋ Событие смены</button><button type="button" class="btn ghost" id="slOpenLog">📋 Лента смены</button>';
+    bar.innerHTML = '<button type="button" class="btn pro-btn" id="slDictBtn">🎙 Диктовка по детям</button><button type="button" class="btn ghost" id="slOpen">＋ Событие смены</button><button type="button" class="btn ghost" id="slWorse">⚠ Ухудшение</button><button type="button" class="btn ghost" id="slOpenLog">📋 Лента смены</button>';
     bar.querySelector('#slDictBtn').onclick = function () { openDictate(); };
     var anchor = document.getElementById('rdLink') || strip;
     anchor.parentNode.insertBefore(bar, anchor.nextSibling);
     bar.querySelector('#slOpen').onclick = function () { openAdd(); };
+    bar.querySelector('#slWorse').onclick = function () { openAdd(null, { type: 'wors' }); };
     bar.querySelector('#slOpenLog').onclick = function () { openLog(); };
   }
   function tick() { fab(); logLink(); }
   var st = document.createElement('style');
   st.textContent = '#slFab{position:fixed;left:14px;bottom:calc(92px + env(safe-area-inset-bottom));z-index:41;border:0;border-radius:99px;height:50px;padding:0 20px;font:600 16px var(--font);background:var(--accent);color:var(--on-accent);box-shadow:0 6px 18px rgba(0,0,0,.28)}body.vopen #slFab{display:none}' +
     '.sl-box{padding-bottom:calc(18px + env(safe-area-inset-bottom))}.sl-h{display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;font-size:18px}.sl-x{border:0;background:none;font-size:20px;color:var(--muted);padding:6px 10px;cursor:pointer}' +
+    '.sl-step{display:grid;grid-template-columns:104px 1fr auto;gap:6px;align-items:center;margin:4px 0}.sl-step input{font:inherit;padding:8px;border:1px solid var(--line);border-radius:var(--r-in);background:var(--card-2);color:var(--ink);min-width:0}#slWorseK{margin:8px 0}' +
     '.sl-l{margin:10px 2px 6px}.sl-q{margin-top:8px}.sl-q button{font-size:13px}.sl-f{margin-top:10px}.sl-f textarea{width:100%;box-sizing:border-box}.sl-hint{margin:6px 2px 8px;font-size:13px}' +
     '.sl-time{display:grid;grid-template-columns:130px 1fr;gap:10px;align-items:end;margin:6px 0 8px}.sl-act{position:sticky;bottom:0;background:var(--card);padding:10px 0 2px;gap:8px;flex-wrap:wrap}.sl-act .btn{flex:1 1 30%;text-align:center}' +
     '.sl-list{list-style:none;margin:0 0 6px;padding:0}.sl-row{padding:10px 0;border-top:1px solid var(--line)}.sl-r1{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}.sl-r1 b{font-family:var(--num);font-size:17px}.sl-kid{font-weight:600}.sl-type{font-size:12.5px;color:var(--accent);background:var(--accent-soft);border-radius:99px;padding:2px 9px}' +
@@ -3796,7 +3843,7 @@ window.__neoSaveErr = function (err, key) {
   new MutationObserver(function () { clearTimeout(tick._t); tick._t = setTimeout(tick, 80); }).observe(document.body, { childList: true, subtree: true });
   window.addEventListener('hashchange', function () { setTimeout(tick, 150); });
   setTimeout(tick, 600);
-  window.__neoLog = { find: function (t, kids) { var m = findMention(norm(t), (kids || kidsList()).map(kidKeys), true); return m && m.kid ? m : null; }, parse: parseDictation, dictate: openDictate, open: openAdd, log: openLog, add: addEvent, del: delEvent, edit: editEvent, sentence: sent, slotFor: slotFor, dayFor: dayFor, text: logText };
+  window.__neoLog = { find: function (t, kids) { var m = findMention(norm(t), (kids || kidsList()).map(kidKeys), true); return m && m.kid ? m : null; }, parse: parseDictation, dictate: openDictate, open: openAdd, worse: function (kid) { openAdd(null, { type: 'wors', kid: kid }); }, log: openLog, add: addEvent, del: delEvent, edit: editEvent, sentence: sent, slotFor: slotFor, dayFor: dayFor, text: logText };
 })();
 </script>
 <script id="express">/* НеоДневник Pro — главный экран и экспресс-дневник.
