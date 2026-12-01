@@ -122,6 +122,59 @@
     if (e.tact) { var l = C().line(d, c, e.tact, e.why); if (l) t += (t ? ' ' : '') + l; }
     return t;
   }
+  /* ================= СМЕНА 08:30–08:30 и черновики интервалов ================= */
+  // Интервал, который ещё не наступил (или наступил, но врач по нему ничего не ввёл), — только черновик:
+  // в дневник он попадает после подтверждения врачом. Осмотр и факт заранее не пишутся.
+  var SHIFT0 = 510; // 08:30
+  function shiftDate(date, hm) { return hm && hm < '08:30' && N().prev ? N().prev(date) : date; }
+  function slotStart(slot) { var a = hm2m(String(slot).split(/[–-]/)[0]); return a < SHIFT0 ? a + 1440 : a; }
+  function nowRel(date) { var t = today(), m = hm2m(nowHM()); if (t === date) return m; if (N().prev && N().prev(t) === date) return m + 1440; return t > date ? 1e6 : -1; }
+  var slotDue = function (date, slot) { return slotStart(slot) <= nowRel(date); };
+  // строгое ЧЧ:ММ; для границ интервала допускается 24:00 («21:00–24:00»)
+  function hmStrict(s, bound) { var m = /^(\d{2}):(\d{2})$/.exec(s || ''); if (!m || +m[2] > 59) return null; var h = +m[1]; if (h > 23 && !(bound && h === 24 && +m[2] === 0)) return null; return h * 60 + +m[2]; }
+  // границы интервала в минутах от начала суток смены (08:30 → 510 … 08:30 следующего дня → 1950); null — интервал не распознан
+  function slotBounds(slot) {
+    var p = String(slot || '').split(/[–-]/); if (p.length !== 2) return null;
+    var a = hmStrict(p[0].trim(), true), b = hmStrict(p[1].trim(), true); if (a == null || b == null) return null;
+    if (a < SHIFT0) a += 1440; if (b <= SHIFT0) b += 1440;
+    return b > a ? [a, b] : null;
+  }
+  // время осмотра врача: корректное ЧЧ:ММ, внутри [начало, конец) интервала и не в будущем
+  function examOk(date, slot, hm) {
+    var t = hmStrict(hm), ab = slotBounds(slot); if (t == null || !ab) return false;
+    if (t < SHIFT0) t += 1440;
+    return t >= ab[0] && t < ab[1] && t <= nowRel(date);
+  }
+  // единые ворота записи в дневник — для всех интервалов, обоих режимов и копирования
+  function gate(date, slot, exam) {
+    if (!slotDue(date, slot)) return { ok: false, why: 'future' };
+    if (!examOk(date, slot, exam)) return { ok: false, why: 'exam' };
+    return { ok: true };
+  }
+  // время осмотра всегда видно в тексте, в любом формате (с абзацами, одним абзацем, после правки врача)
+  function withExam(text, hm) {
+    text = String(text || ''); if (!hm) return text;
+    if (text.indexOf('Осмотр в ' + hm) >= 0) return text;
+    var tag = 'Осмотр в ' + hm + '.', i = text.indexOf('\n\n');
+    return i < 0 ? tag + ' ' + text : text.slice(0, i + 2) + tag + ' ' + text.slice(i + 2);
+  }
+  // осмотр хранится и структурно: e.exams[интервал] = { hm, at }
+  function markExam(e, slot, hm) { e.exams = e.exams || {}; e.exams[slot] = { hm: hm, at: Date.now(), src: 'express' }; }
+  // события и план — отдельно от осмотра: без времени осмотра, но с явной пометкой «без осмотра»
+  function evPlanText(E) {
+    var fp = feedPlan(E), p = [];
+    if (E.events && E.events.length) p.push(E.events.map(function (x) { return cap(x.replace(/[.\s]+$/, '')) + '.'; }).join(' '));
+    if (fp) p.push('План лечения: ' + feedPlanLine(E, fp));
+    return p.length ? 'Без осмотра — события и план: ' + p.join(' ') : '';
+  }
+  // что сказано про сам интервал (заметка врача): смена поддержки, пропущенное кормление
+  function slotFacts(v) {
+    var t = String((v && v.note) || '').trim(); if (!t) return {};
+    var o = parse(t), low = norm(t);
+    return { mode: o.mode, modeK: o.modeK, missed: o.feed === '0' || /пропущ|не кормил|не получал[а-я]* (?:кормлен|питани)|кормлени[а-я]* (?:не (?:провод|был|дава)|отмен|пропущ)|отменен[а-я]* кормлен/.test(low) };
+  }
+  var vsHas = function (v) { return !!v && Object.keys(v).some(function (x) { return String(v[x] || '').trim(); }); };
+
   /* ================= КОРМЛЕНИЕ: наращивание и мл/кг/сут ================= */
   var ml = function (v) { return (Math.round(v * 10) / 10).toFixed(1).replace('.', ','); };
   var hm2m = function (s) { var m = /(\d{1,2}):(\d{2})/.exec(s || ''); return m ? +m[1] * 60 + +m[2] : 0; };
@@ -165,25 +218,48 @@
   var has = function (x) { return x != null && x !== ''; };
   function vitals(v, inv) { return 'ЧД – ' + (inv ? 'ИВЛ' : (has(v.rr) ? v.rr : B)) + '  ЧСС – ' + (has(v.hr) ? v.hr : B) + '  Т – ' + (has(v.t) ? String(v.t).replace('.', ',') : B) + '  АД – ' + (has(v.bp) ? v.bp : B) + ' мм рт. ст.  Sat – ' + (has(v.spo2) ? v.spo2 : B) + '%'; }
   var DYN = { stab: 'без отрицательной динамики', pos: 'с положительной динамикой', neg: 'с отрицательной динамикой' };
-  function shortSlot(E, slot, last, fp) {
-    var f = E.f, v = (E.vs || {})[slot] || {}, p = [];
-    p.push('За время наблюдения состояние ребёнка ' + (f.state || B) + (E.dyn ? ', ' + DYN[E.dyn] : '') + '.');
-    if (f.modeK === 'none') p.push('Дышит самостоятельно' + (f.fio2 && f.fio2 > 21 ? ', FiO₂ ' + f.fio2 + '%' : '') + '.');
-    else if (f.mode) p.push('Продолжается респираторная поддержка: ' + f.mode + (f.fio2 ? ' по прежним параметрам' : '') + '.');
-    if (f.feed === '0') p.push('Энтерально не кормится.');
-    else if (fp) { var sv = slotVols(fp, slot); p.push('Получает энтеральное кормление' + (f.feedTp ? ' ' + f.feedTp : '') + (sv.length ? ' по ' + volTxt(sv) + ' мл' : ' в заданном объёме') + (f.feedRt === 'зонд' ? ' через ж/зонд' : '') + (f.tol === 'yes' ? ', усваивает' : f.tol === 'no' ? ', застой/срыгивания' : '') + '.'); }
-    if (E.dyn === 'stab' || E.dyn === 'pos') p.push('Неврологический статус: прежний.');
+  function hydro(f, fp) {
+    return 'Гидробаланс (24 ч): энтерально по плану ' + (fp ? fmt(fp.tot, 1) + ' мл' + (fp.mlkg != null ? ' (' + fmt(fp.mlkg, 0) + ' мл/кг)' : '') : B + ' мл') + ', фактически ' + B + ' мл; в/в по плану ' + (num(f.iv) ? f.iv + ' мл' : B + ' мл') + ', фактически ' + B + ' мл; диурез ' + B + ' мл/кг/ч; стул ' + B + ' раз(а). Масса на утро ' + B + ' г.';
+  }
+  // mode: 'doc' — врач ввёл данные по интервалу; 'draft' — черновик, осмотра нет; 'same' — врач подтвердил «без изменений»
+  function shortSlot(E, slot, last, fp, mode) {
+    var f = E.f, v = (E.vs || {})[slot] || {}, p = [], same = mode === 'same';
+    // клинические утверждения («как утром», динамика, неврологический статус «прежний») — только при явном подтверждении осмотра по ЭТОМУ интервалу;
+    // одно измерение или заметка осмотр не подтверждают
+    var claims = same || (mode === 'doc' && v.same === '1'), dr = !claims, sf = slotFacts(v), chg = !!(sf.mode && sf.mode !== f.mode);
+    var dyn = same ? 'stab' : (claims ? E.dyn : '');
+    p.push(dr ? 'Состояние ребёнка: ' + B + '.' : 'При осмотре состояние ребёнка ' + (f.state || B) + (dyn ? ', ' + DYN[dyn] : '') + '.');
+    // поддержка, названная в заметке интервала, важнее утренней; утренняя — только при подтверждении «как утром»
+    if (chg) p.push('Респираторная поддержка в интервале: ' + sf.mode + (f.mode ? ' (утром — ' + f.mode + ')' : '') + '.');
+    else if (f.modeK === 'none') p.push(dr ? 'Дыхание: ' + B + '.' : 'Дышит самостоятельно' + (f.fio2 && f.fio2 > 21 ? ', FiO₂ ' + f.fio2 + '%' : '') + '.');
+    else if (f.mode) p.push(dr ? 'Респираторная поддержка: ' + B + ' (утром — ' + f.mode + ').' : 'Продолжается респираторная поддержка: ' + f.mode + (f.fio2 ? ' по прежним параметрам' : '') + '.');
+    if (f.feed === '0') p.push(dr ? 'Энтеральное питание: ' + B + '.' : 'Энтерально не кормится.');
+    else if (fp) {
+      // план — всегда как план; введённый объём — только из факта («___», пока факта нет)
+      var sv = slotVols(fp, slot), how = (f.feedTp ? ' ' + f.feedTp : '') + (sv.length ? ' по ' + volTxt(sv) + ' мл' : '') + (f.feedRt === 'зонд' ? ' через ж/зонд' : '');
+      if (sf.missed) p.push('Энтеральное кормление в интервале не проведено (по записи врача); по плану было' + how + '.');
+      else p.push('Энтеральное кормление по плану' + how + '; введено ' + B + ', усвоение ' + (claims && f.tol === 'yes' ? 'без особенностей (как утром)' : B) + '.');
+    }
+    if (dr) p.push('Неврологический статус: ' + B + '.');
+    else if (dyn === 'stab' || dyn === 'pos') p.push('Неврологический статус: прежний.');
     if (v.note && v.note.trim()) p.push(cap(v.note.trim().replace(/([^.])$/, '$1.')));
-    var t = vitals(v, f.modeK === 'inv') + '\n\n' + p.join(' ');
-    if (last) t += '\n\nГидробаланс (24 ч): энтерально ' + (fp ? fmt(fp.tot, 1) + ' мл' + (fp.mlkg != null ? ' (' + fmt(fp.mlkg, 0) + ' мл/кг)' : '') : B + ' мл') + '; в/в ' + (num(f.iv) ? f.iv + ' мл' : B + ' мл') + '; диурез ' + B + ' мл/кг/ч; стул ' + B + ' раз(а). Масса на утро ' + B + ' г.';
+    // «ЧД – ИВЛ» — только если ИВЛ подтверждена для этого интервала (как утром или названа в заметке интервала)
+    var inv = chg ? sf.modeK === 'inv' : (sf.modeK ? sf.modeK === 'inv' : (claims && f.modeK === 'inv'));
+    var t = vitals(v, inv) + '\n\n' + p.join(' ');
+    if (mode === 'doc' && v.exam) t = withExam(t, v.exam);
+    if (last) t += '\n\n' + hydro(f, fp);
     return t;
   }
   function buildDay(E) {
     var F0 = N().F0 || [], fp = feedPlan(E), out = [];
     var t1 = build(E).replace(/^.*\n/, '').replace(/^\n/, '');
     if (fp) t1 += '\n\nПлан лечения: ' + feedPlanLine(E, fp);
-    out.push({ slot: F0[0], text: t1 });
-    for (var i = 1; i < F0.length; i++) out.push({ slot: F0[i], text: shortSlot(E, F0[i], i === F0.length - 1, fp) });
+    var g0 = gate(E.date, F0[0], E.exam);
+    out.push({ slot: F0[0], draft: !g0.ok, due: slotDue(E.date, F0[0]), exam: g0.ok ? E.exam : '', text: g0.ok ? withExam(t1, E.exam) : t1, same: null });
+    for (var i = 1; i < F0.length; i++) {
+      var sl = F0[i], last = i === F0.length - 1, vv = (E.vs || {})[sl] || {}, gi = gate(E.date, sl, vv.exam), dr = !gi.ok;
+      out.push({ slot: sl, draft: dr, due: slotDue(E.date, sl), exam: dr ? '' : vv.exam, text: shortSlot(E, sl, last, fp, dr ? 'draft' : 'doc'), same: dr ? shortSlot(E, sl, last, fp, 'same') : null });
+    }
     return out;
   }
 
@@ -238,7 +314,7 @@
 
   function open(o) {
     o = o || {};
-    var tdy = today(), hm = nowHM();
+    var hm = nowHM(), tdy = shiftDate(today(), hm);
     E = { date: tdy, slot: slotFor(hm), kid: o.kid || '', auto: false, text: '', f: {}, conds: [], events: [], justs: {}, extra: '', day: lsGet('day') !== '0', vs: {}, dyn: '' };
     if (!E.kid) { var last = lsGet('kid'); if (last && getKid(last) && kidsList().length > 1) E.kid = ''; else if (kidsList().length === 1) E.kid = kidsList()[0].id; }
     stepInput();
@@ -335,6 +411,7 @@
     E.hints = hints;
     var html = head('Как я понял', '2 / 3') +
       '<div class="ex-kid">' + (k ? '<b>' + esc(k.label) + '</b> · ' + (k.ga ? k.ga + ' нед · ' : '') + (k.bw ? 'при рождении ' + esc(k.bw) + ' г · ' : '') : '<b>Без карточки</b> · ') + dmy(E.date) + ' · ' + (E.day ? 'весь день' : esc(E.slot)) + '</div>' +
+      examSec() +
       (missN ? '<p class="meta ex-miss">Не прозвучало: ' + missN + '. Отметьте кнопками — или оставьте, в дневнике будет «' + NA + '».</p>' : '') +
       FIELDS.map(function (g) { return '<section class="card ex-sec"><h3>' + g[0] + '</h3>' + g[1].map(fieldHTML).join('') + (g[0] === 'Питание и ЖКТ' ? '<div id="exFeed">' + feedBox(E) + '</div>' : '') + '</section>'; }).join('') +
       (E.day ? daySec() : '') +
@@ -348,7 +425,8 @@
       var t = e.target;
       if (t.dataset.in) { var key = t.dataset.in, v = t.value.trim(); E.f[key] = v === '' ? null : (['hr', 'rr', 'spo2', 'fio2', 'w', 'dol', 'feedQ', 'feedInc', 'feedMax', 'iv'].indexOf(key) >= 0 ? num(v) : v); fdraw(); t.closest('.ex-fld').classList.toggle('miss', v === ''); redrawAll(box); }
       if (t.id === 'exExtra') E.extra = t.value;
-      if (t.dataset.vs) { var vp = t.dataset.vs.split('|'); E.vs[vp[0]] = E.vs[vp[0]] || {}; E.vs[vp[0]][vp[1]] = t.value.trim(); }
+      if (t.id === 'exExam') E.exam = t.value;
+      if (t.dataset.vs) { var vp = t.dataset.vs.split('|'); E.vs[vp[0]] = E.vs[vp[0]] || {}; E.vs[vp[0]][vp[1]] = t.type === 'checkbox' ? (t.checked ? '1' : '') : t.value.trim(); }
       if (t.dataset.cq) { var pr = t.dataset.cq.split('|'), ce = cget(pr[0]); ce.st[pr[1]] = t.value.trim() === '' ? null : t.value.trim(); redrawCard(box, ce, t.dataset.cq); }
       if (t.dataset.cwhy) { cget(t.dataset.cwhy).why = t.value; }
     });
@@ -385,15 +463,21 @@
       }
     });
   }
+  function examSec() {
+    var sl = E.day ? (N().F0 || [])[0] : E.slot;
+    return '<section class="card ex-sec"><label class="meta">Время вашего осмотра (интервал ' + esc(sl) + ', не позже текущего) <input type="time" id="exExam" class="ex-in" value="' + esc(E.exam || '') + '"></label>' +
+      '<p class="meta">Без времени осмотра запись — черновик: в дневник и в обычную копию не попадёт.</p></section>';
+  }
   function markJust(hb) { if (!hb) return; hb.querySelectorAll('.ph').forEach(function (el) { if (E.justs[el.dataset.rule]) el.classList.add('ph-done'); }); }
 
   function daySec() {
     var F0 = N().F0 || [];
     return '<section class="card ex-sec"><h3>Остальные интервалы дня</h3>' +
       '<p class="meta ex-l">Динамика за сутки — пойдёт в краткие записи</p><div class="chips">' + [['stab', 'без отрицательной динамики'], ['pos', 'положительная'], ['neg', 'отрицательная']].map(function (x) { return chip('data-dyn', x[0], x[1], E.dyn === x[0]); }).join('') + '</div>' +
-      '<p class="meta ex-l">Витальные по интервалам — что не впишете, останется «___»</p>' +
+      '<p class="meta ex-l">Интервал попадёт в дневник только если указано время вашего осмотра; без него — черновик. «Как утром» отметьте только если осмотрели и изменений нет, иначе состояние останется «___».</p>' +
       F0.slice(1).map(function (sl) { var v = E.vs[sl] || {}; var inp = function (k, ph, w) { return '<input class="ex-in ex-vin" data-vs="' + sl + '|' + k + '" inputmode="' + (k === 'bp' || k === 'note' ? 'text' : 'decimal') + '" placeholder="' + ph + '" value="' + esc(v[k] || '') + '"' + (w ? ' style="flex:' + w + '"' : '') + '>'; };
-        return '<div class="ex-vrow"><b>' + sl + '</b><div class="ex-vg">' + inp('hr', 'ЧСС') + inp('rr', 'ЧД') + inp('spo2', 'Sat') + inp('t', 'Т') + inp('bp', 'АД', 1.6) + '</div>' + inp('note', 'Что было в этом интервале (необязательно)') + '</div>'; }).join('') + '</section>';
+        return '<div class="ex-vrow"><b>' + sl + '</b><div class="ex-vg">' + inp('hr', 'ЧСС') + inp('rr', 'ЧД') + inp('spo2', 'Sat') + inp('t', 'Т') + inp('bp', 'АД', 1.6) + '</div>' + inp('note', 'Что было в этом интервале (необязательно)') +
+          '<div class="ex-vg"><label class="meta">Осмотрел в <input type="time" class="ex-in ex-vin" data-vs="' + sl + '|exam" value="' + esc(v.exam || '') + '"></label><label class="meta"><input type="checkbox" data-vs="' + sl + '|same"' + (v.same === '1' ? ' checked' : '') + '> состояние, дыхание, питание как утром</label></div></div>'; }).join('') + '</section>';
   }
 
   /* ---------- карточки заболеваний ---------- */
@@ -456,9 +540,10 @@
   /* ---------- шаг 3: готовый дневник ---------- */
   function stepResult() {
     var k = E.kid && E.kid !== '-' ? getKid(E.kid) : null;
-    var parts = E.day ? buildDay(E) : null;
+    var parts = E.day ? buildDay(E) : null, g1 = parts ? null : gate(E.date, E.slot, E.exam), sDr = !!(g1 && !g1.ok);
     var txt = parts ? parts.map(function (x) { return x.text; }).join('\n\n') : build(E), nNA = (txt.match(new RegExp(NA, 'g')) || []).length;
     var F0 = N().F0 || [], first = E.slot === F0[0];
+    var mainSlot = parts ? F0[0] : E.slot, mainDr = parts ? parts[0].draft : sDr, evTxt = evPlanText(E), evAllowed = mainDr && !!evTxt && slotDue(E.date, mainSlot);
     var cur = '';
     if (k && k.days && k.days[E.date]) { var e = k.days[E.date]; cur = parts ? ((e.note || Object.keys(e.slotNote || {}).some(function (x) { return (e.slotNote[x] || '').trim(); })) ? 'есть' : '') : first ? (e.note || '') : ((e.slotNote || {})[E.slot] || ''); }
     var chk = [];
@@ -476,46 +561,84 @@
     if (!chk.length) chk.push(['ok', 'Замечаний нет.']);
     var html = head('Дневник готов', '3 / 3') +
       '<p class="meta">' + (k ? esc(k.label) + ' · ' : '') + dmy(E.date) + (parts ? ' · весь день, ' + parts.length + ' интервалов' : ' · интервал ' + esc(E.slot)) + '</p>' +
-      (parts ? parts.map(function (x, i) { return '<p class="ex-slh">' + esc(x.slot) + (i === 0 ? ' · полная запись' : '') + '</p><textarea data-out="' + esc(x.slot) + '" rows="' + (i === 0 ? 14 : 6) + '" class="ctext ex-out">' + esc(x.text) + '</textarea>'; }).join('') : '<textarea id="exOut" rows="14" class="ctext ex-out">' + esc(txt) + '</textarea>') +
+      (parts ? (parts.some(function (x) { return x.draft; }) ? '<p class="pill warn">Интервалы с пометкой «черновик» в дневник сейчас не попадут. Подтвердите каждый после осмотра — кнопка «📝 Черновики».</p>' : '') + parts.map(function (x, i) { return '<p class="ex-slh' + (x.draft ? ' ex-dr' : '') + '">' + esc(x.slot) + (x.draft ? ' · черновик' + (x.due ? (i === 0 ? ' — укажите время осмотра' : '') : ', с ' + esc(x.slot.split('–')[0])) : i === 0 ? ' · полная запись' : '') + '</p><textarea data-out="' + esc(x.slot) + '" rows="' + (i === 0 ? 14 : 6) + '" class="ctext ex-out">' + esc(x.text) + '</textarea>'; }).join('') : ((sDr ? '<p class="pill warn">' + (g1.why === 'future' ? 'Интервал ещё не наступил' : 'Время осмотра не указано или вне интервала') + ' — это черновик: в дневник и в обычную копию не попадёт. Подтвердите после осмотра — кнопка «📝 Черновики».</p>' : '') +
+        '<textarea id="exOut" rows="14" class="ctext ex-out">' + esc(sDr ? txt : (function () { var i = txt.indexOf('\n'); return txt.slice(0, i + 1) + withExam(txt.slice(i + 1), E.exam); })()) + '</textarea>')) +
       '<div class="card ex-check"><b>🛡 Проверка «Антидефекта»</b>' + chk.map(function (x) { return '<p class="ex-c ' + x[0] + '">' + esc(x[1]) + '</p>'; }).join('') + '</div>' +
       (k && cur ? '<p class="meta ex-l">' + (parts ? 'В этот день уже есть записи' : 'В этом интервале уже есть запись') + '</p><div class="chips">' + chip('data-mode', 'add', 'Добавить ниже', E.mode !== 'rep') + chip('data-mode', 'rep', 'Заменить', E.mode === 'rep') + '</div>' : '') +
-      '<div class="actions ex-act">' + (k ? '<button type="button" class="btn pro-btn" id="exSave">Записать в дневник</button>' : '') + '<button type="button" class="btn ' + (k ? 'ghost' : 'pro-btn') + '" id="exCopy">Копировать</button><button type="button" class="btn ghost" id="exBack2">← Исправить</button></div>';
+      '<div class="actions ex-act">' + (k ? '<button type="button" class="btn pro-btn" id="exSave">' + (sDr ? 'Сохранить черновик' : 'Записать в дневник') + '</button>' : '') + (sDr ? '' : '<button type="button" class="btn ' + (k ? 'ghost' : 'pro-btn') + '" id="exCopy">Копировать</button>') + ((parts && parts.some(function (x) { return x.draft; })) || sDr ? '<button type="button" class="btn ghost" id="exCopyDr">Копировать черновики (с пометкой)</button>' : '') +
+        (k && evAllowed ? '<button type="button" class="btn ghost" id="exSaveEv">Записать только события и план (без осмотра)</button>' : '') + '<button type="button" class="btn ghost" id="exBack2">← Исправить</button></div>';
     var sh = sheet(html), box = sh.querySelector('.vbox');
     box.addEventListener('click', function (e) {
       var b = e.target.closest('button'); if (!b) return;
       if (b.hasAttribute('data-close')) { closeSheet(); return; }
       if (b.dataset.mode) { E.mode = b.dataset.mode; box.querySelectorAll('[data-mode]').forEach(function (x) { if (x === b) x.setAttribute('aria-pressed', 'true'); else x.removeAttribute('aria-pressed'); }); return; }
       if (b.id === 'exBack2') { stepReview(); return; }
+      if (b.id === 'exSaveEv') {
+        if (!evAllowed) return;
+        var kv = getKid(E.kid), dv = (kv.days = kv.days || {}), ev0 = dv[E.date], hadV = !!ev0, ee0 = ev0 || (dv[E.date] = {}), fV = mainSlot === F0[0];
+        var snapV = JSON.stringify(ee0), prevV = fV ? (ee0.note || '') : ((ee0.slotNote || {})[mainSlot] || '');
+        var valV = prevV ? prevV.replace(/\s+$/, '') + '\n\n' + evTxt : evTxt;
+        if (fV) ee0.note = valV; else { ee0.slotNote = ee0.slotNote || {}; ee0.slotNote[mainSlot] = valV; }
+        if (!saveOK(kv)) { if (hadV) dv[E.date] = JSON.parse(snapV); else delete dv[E.date]; b.textContent = '⚠ Не сохранено — память заполнена'; return; }
+        closeSheet(); try { if (N().rerender) N().rerender(); } catch (x) { }
+        toast('✓ ' + esc(kv.label) + ': события и план — без осмотра, ' + esc(mainSlot)); return;
+      }
       if (parts) {
         var outs = Array.prototype.map.call(box.querySelectorAll('[data-out]'), function (t) { return { slot: t.dataset.out, text: t.value }; });
-        if (b.id === 'exCopy') { copy(outs.map(function (x) { return dmy(E.date) + ' ' + x.slot + '\n' + x.text; }).join('\n\n')); b.textContent = '✓ Скопировано'; return; }
+        // ворота проверяются снова в момент нажатия: черновик остаётся черновиком, время осмотра — в каждом записанном тексте
+        var pOf = function (x) { return parts.filter(function (z) { return z.slot === x.slot; })[0]; };
+        var exOf = function (x) { return x.slot === (N().F0 || [])[0] ? E.exam : ((E.vs || {})[x.slot] || {}).exam; };
+        var isDr = function (x) { var q = pOf(x); return !q || q.draft || !gate(E.date, x.slot, exOf(x)).ok; };
+        if (b.id === 'exCopy') { var okOuts = outs.filter(function (x) { return !isDr(x); }); copy(okOuts.map(function (x) { return dmy(E.date) + ' ' + x.slot + '\n' + withExam(x.text.trim(), exOf(x)); }).join('\n\n')); b.textContent = '✓ Скопировано: ' + okOuts.length + ' интерв. (без черновиков)'; return; }
+        if (b.id === 'exCopyDr') { var drOuts = outs.filter(isDr); copy(drOuts.map(function (x) { return '[ЧЕРНОВИК — осмотр не подтверждён, в МИС не вносить] ' + dmy(E.date) + ' ' + x.slot + '\n' + x.text; }).join('\n\n')); b.textContent = '✓ Скопированы черновики: ' + drOuts.length; return; }
         if (b.id === 'exSave') {
           var kd = getKid(E.kid); kd.days = kd.days || {}; var ed = kd.days[E.date] || (kd.days[E.date] = {}), F0d = N().F0 || [];
-          var snap = JSON.stringify({ note: ed.note, slotNote: ed.slotNote });
+          var snap = JSON.stringify({ note: ed.note, slotNote: ed.slotNote, drafts: ed.drafts, exams: ed.exams }), nd = 0, nw = 0;
           outs.forEach(function (x) {
             var body = x.text.trim(); if (!body) return;
+            var pt = pOf(x);
+            if (isDr(x)) { ed.drafts = ed.drafts || {}; ed.drafts[x.slot] = { text: body, same: pt && body === pt.text.trim() ? pt.same : null, at: Date.now(), src: 'express' }; nd++; return; }
+            nw++; body = withExam(body, exOf(x)); markExam(ed, x.slot, exOf(x));
             var isFirst = x.slot === F0d[0], prev = isFirst ? (ed.note || '') : ((ed.slotNote || {})[x.slot] || '');
             var val = prev && E.mode !== 'rep' ? prev.replace(/\s+$/, '') + '\n\n' + body : body;
             if (isFirst) ed.note = val; else { ed.slotNote = ed.slotNote || {}; ed.slotNote[x.slot] = val; }
           });
-          if (!saveOK(kd)) { b.textContent = '⚠ Не сохранено — скопируйте текст'; return; } lsSet('kid', kd.id); closeSheet(); try { if (N().rerender) N().rerender(); } catch (x) { }
-          toast('✓ ' + esc(kd.label) + ': дневник за ' + ddmm(E.date) + ', ' + outs.length + ' интервалов', 'Отменить', function () {
+          if (!saveOK(kd)) {
+            var o5 = JSON.parse(snap); if (o5.note != null) ed.note = o5.note; else delete ed.note; if (o5.slotNote) ed.slotNote = o5.slotNote; else delete ed.slotNote; if (o5.drafts) ed.drafts = o5.drafts; else delete ed.drafts; if (o5.exams) ed.exams = o5.exams; else delete ed.exams;
+            if (!Object.keys(ed).length) delete kd.days[E.date];
+            b.textContent = '⚠ Не сохранено — память заполнена. Текст на экране сохранён; освободите память и нажмите снова'; return;
+          } lsSet('kid', kd.id); closeSheet(); try { if (N().rerender) N().rerender(); } catch (x) { }
+          toast('✓ ' + esc(kd.label) + ': в дневник — ' + nw + ' интерв.' + (nd ? ', черновиков ' + nd + ' — подтвердите после осмотра' : ''), 'Отменить', function () {
             var k4 = getKid(kd.id), o4 = JSON.parse(snap), e4 = k4.days[E.date] || (k4.days[E.date] = {});
-            if (o4.note) e4.note = o4.note; else delete e4.note; if (o4.slotNote) e4.slotNote = o4.slotNote; else delete e4.slotNote;
+            if (o4.note) e4.note = o4.note; else delete e4.note; if (o4.slotNote) e4.slotNote = o4.slotNote; else delete e4.slotNote; if (o4.drafts) e4.drafts = o4.drafts; else delete e4.drafts; if (o4.exams) e4.exams = o4.exams; else delete e4.exams;
             N().save(k4); try { N().rerender(); } catch (x) { }
           });
         }
         return;
       }
-      var out = box.querySelector('#exOut').value;
-      if (b.id === 'exCopy') { copy(out); b.textContent = '✓ Скопировано'; return; }
+      var out = box.querySelector('#exOut').value, g2 = gate(E.date, E.slot, E.exam);
+      if (b.id === 'exCopyDr') { copy('[ЧЕРНОВИК — осмотр не подтверждён, в МИС не вносить] ' + out); b.textContent = '✓ Скопирован черновик'; return; }
+      if (b.id === 'exCopy') { if (!g2.ok) return; var i0 = out.indexOf('\n'); copy(i0 < 0 ? withExam(out, E.exam) : out.slice(0, i0 + 1) + withExam(out.slice(i0 + 1), E.exam)); b.textContent = '✓ Скопировано'; return; }
+      if (b.id === 'exSave' && !g2.ok) {
+        // нет осмотра или интервал в будущем — только черновик, как в режиме «весь день»
+        var kq = getKid(E.kid); kq.days = kq.days || {}; var hadQ = !!kq.days[E.date], eq = kq.days[E.date] || (kq.days[E.date] = {}), snapQ = JSON.stringify(eq);
+        var bq = out.replace(/^.*\n/, '').replace(/^\n/, '').trim(); if (!bq) return;
+        eq.drafts = eq.drafts || {}; eq.drafts[E.slot] = { text: bq, same: null, at: Date.now(), src: 'express' };
+        if (!saveOK(kq)) { if (hadQ) kq.days[E.date] = JSON.parse(snapQ); else delete kq.days[E.date]; b.textContent = '⚠ Не сохранено — память заполнена. Текст на экране сохранён; освободите память и нажмите снова'; return; }
+        lsSet('kid', kq.id); closeSheet(); try { if (N().rerender) N().rerender(); } catch (x) { }
+        toast('✓ ' + esc(kq.label) + ': черновик ' + esc(E.slot) + ' — подтвердите после осмотра'); return;
+      }
       if (b.id === 'exSave') {
-        var body = out.replace(/^.*\n/, '').replace(/^\n/, ''); // строку «дата интервал» не пишем: интервал и так подписан в дневнике
-        var kk = getKid(E.kid); kk.days = kk.days || {}; var ee = kk.days[E.date] || (kk.days[E.date] = {});
+        var body = withExam(out.replace(/^.*\n/, '').replace(/^\n/, ''), E.exam); // строку «дата интервал» не пишем: интервал и так подписан в дневнике
+        var kk = getKid(E.kid); kk.days = kk.days || {}; var ee = kk.days[E.date] || (kk.days[E.date] = {}), exPrev = ee.exams ? JSON.stringify(ee.exams) : null; markExam(ee, E.slot, E.exam);
         var prev = first ? (ee.note || '') : ((ee.slotNote || {})[E.slot] || '');
         var val = prev && E.mode !== 'rep' ? prev.replace(/\s+$/, '') + '\n\n' + body : body;
         if (first) ee.note = val; else { ee.slotNote = ee.slotNote || {}; ee.slotNote[E.slot] = val; }
-        if (!saveOK(kk)) { b.textContent = '⚠ Не сохранено — скопируйте текст'; return; } lsSet('kid', kk.id);
+        if (!saveOK(kk)) {
+          if (first) { if (prev) ee.note = prev; else delete ee.note; } else { ee.slotNote = ee.slotNote || {}; if (prev) ee.slotNote[E.slot] = prev; else delete ee.slotNote[E.slot]; if (!Object.keys(ee.slotNote).length) delete ee.slotNote; }
+          if (exPrev) ee.exams = JSON.parse(exPrev); else delete ee.exams; if (!Object.keys(ee).length) delete kk.days[E.date];
+          b.textContent = '⚠ Не сохранено — память заполнена. Текст на экране сохранён; освободите память и нажмите снова'; return;
+        } lsSet('kid', kk.id);
         // клиническая память (эксперимент, под флагом): значения этого сеанса → подтверждённые события, только для текущего интервала.
         // Ревью #20 (P0): дневник и журнал — две записи; их исход показывается раздельно, отказ журнала не скрывается.
         // Операция имеет устойчивый id; id событий детерминированы, поэтому повтор (кнопкой или после перезагрузки) не дублирует.
@@ -544,6 +667,7 @@
           }
           var e3 = k3.days[d0] || (k3.days[d0] = {});                    // 2) дневник
           if (first) { if (prev) e3.note = prev; else delete e3.note; } else { e3.slotNote = e3.slotNote || {}; if (prev) e3.slotNote[s0] = prev; else delete e3.slotNote[s0]; }
+          if (exPrev) e3.exams = JSON.parse(exPrev); else delete e3.exams;
           if (!saveOK(k3)) {                                             // дневник не сохранился → вернуть всё как было
             var bo = JSON.parse(before); if (bo === null) delete k3.days[d0]; else k3.days[d0] = bo;
             if (raw != null) { try { M.store.restoreRaw(raw); } catch (x) { } }
@@ -571,6 +695,85 @@
     t.innerHTML = '<span>' + msg + '</span>' + (undo ? '<button type="button">' + undoLabel + '</button>' : '');
     if (undo) t.querySelector('button').onclick = function () { t.remove(); undo(); };
     document.body.appendChild(t); if (!sticky) setTimeout(function () { t.remove(); }, 7000);   // предупреждение об отказе не исчезает само
+  }
+
+  /* ================= ЧЕРНОВИКИ ИНТЕРВАЛОВ ================= */
+  function draftList(kidId) {
+    var out = [];
+    kidsList().forEach(function (k) {
+      if (kidId && k.id !== kidId) return;
+      Object.keys(k.days || {}).sort().forEach(function (d) {
+        var dr = (k.days[d] || {}).drafts || {};
+        Object.keys(dr).sort(function (a, b) { return slotStart(a) - slotStart(b); }).forEach(function (sl) { out.push({ k: k, date: d, slot: sl, d: dr[sl], due: slotDue(d, sl) }); });
+      });
+    });
+    return out;
+  }
+  // exam — время осмотра врача (внутри интервала, не в будущем); при ошибке сохранения состояние дневника и черновика возвращается
+  function confirmDraft(kid, date, slot, text, exam) {
+    var k = getKid(kid), e = k && k.days && k.days[date], dr = e && e.drafts && e.drafts[slot]; if (!dr) return false;
+    if (!slotDue(date, slot)) return false; // будущий интервал подтвердить нельзя
+    if (!examOk(date, slot, exam)) return false; // без времени осмотра внутри интервала — нельзя
+    var F0 = N().F0 || [], first = slot === F0[0], prev = first ? (e.note || '') : ((e.slotNote || {})[slot] || '');
+    var snap = { note: e.note, sn: e.slotNote ? JSON.parse(JSON.stringify(e.slotNote)) : undefined, dr: JSON.parse(JSON.stringify(e.drafts)), ex: e.exams ? JSON.parse(JSON.stringify(e.exams)) : undefined };
+    var body = withExam(text.trim(), exam), val = prev ? prev.replace(/\s+$/, '') + '\n\n' + body : body;
+    if (first) e.note = val; else { e.slotNote = e.slotNote || {}; e.slotNote[slot] = val; }
+    delete e.drafts[slot]; if (!Object.keys(e.drafts).length) delete e.drafts; markExam(e, slot, exam);
+    if (saveOK(k)) return true;
+    if (snap.note != null) e.note = snap.note; else delete e.note; if (snap.sn) e.slotNote = snap.sn; else delete e.slotNote; e.drafts = snap.dr; if (snap.ex) e.exams = snap.ex; else delete e.exams;
+    return false;
+  }
+  function openDrafts(kidId) {
+    var L = draftList(kidId), ed = null, edText = null, exam0 = '';
+    function render() {
+      L = draftList(kidId);
+      var html = head('Черновики интервалов', '') + (L.length ? '<p class="meta">Подтверждайте после осмотра. «Без изменений» — состояние, поддержка и кормление как утром; витальные и гидробаланс — «___», если не дописали.</p>' : '<p class="meta">Черновиков нет.</p>') +
+        L.map(function (x, i) {
+          var nB = (x.d.text.match(/___/g) || []).length;
+          return '<div class="card ex-drow" data-i="' + i + '"><b>' + esc(x.k.label) + '</b> · ' + ddmm(x.date) + ' · ' + esc(x.slot) +
+            (x.due ? '' : '<p class="meta">Интервал ещё не наступил — подтвердить можно с ' + esc(x.slot.split('–')[0]) + '.</p>') +
+            (ed === i ? '<label class="meta">Время вашего осмотра (внутри интервала ' + esc(x.slot) + ', не позже текущего) <input type="time" data-dexam class="ex-in" value="' + esc(exam0 || '') + '"></label><textarea data-dtext rows="7" class="ctext">' + esc(edText != null ? edText : x.d.text) + '</textarea><div class="actions"><button type="button" class="btn pro-btn" data-dsave="' + i + '"' + (x.due ? '' : ' disabled') + '>Подтверждаю осмотр и записываю</button><button type="button" class="btn ghost" data-dcancel>Отмена</button></div>'
+              : '<p class="ex-dtx">' + esc(x.d.text).replace(/\n/g, '<br>') + '</p><p class="meta">Пустых полей: ' + nB + '</p><div class="actions">' +
+                (x.d.same ? '<button type="button" class="btn pro-btn" data-dsame="' + i + '"' + (x.due ? '' : ' disabled') + '>Осмотрел — без изменений</button>' : '') +
+                '<button type="button" class="btn ghost" data-dedit="' + i + '"' + (x.due ? '' : ' disabled') + '>Изменить</button><button type="button" class="btn ghost" data-ddel="' + i + '">Удалить</button></div>') + '</div>';
+        }).join('') + '<p class="pill warn" id="exDErr" hidden></p>';
+      var sh = sheet(html), box = sh.querySelector('.vbox');
+      box.onclick = function (ev) {
+        var b = ev.target.closest('button'); if (!b) return; var x;
+        if (b.hasAttribute('data-close')) { closeSheet(); try { N().rerender(); } catch (e) { } return; }
+        var fail = function () { var er = box.querySelector('#exDErr'); er.textContent = '⚠ Не сохранено — память телефона заполнена. Скопируйте текст.'; er.hidden = false; };
+        if (b.dataset.dsame != null) { ed = +b.dataset.dsame; edText = L[ed].d.same; exam0 = ''; render(); var er0 = box.querySelector('#exDErr'); return; } // «как утром» — отдельное подтверждение: форма со временем осмотра, текст можно править
+        if (b.dataset.dedit != null) { ed = +b.dataset.dedit; edText = null; exam0 = ''; render(); return; }
+        if (b.hasAttribute('data-dcancel')) { ed = null; edText = null; render(); return; }
+        if (b.dataset.dsave != null) {
+          x = L[+b.dataset.dsave]; var t = box.querySelector('[data-dtext]').value, ex = box.querySelector('[data-dexam]').value; if (!t.trim()) return;
+          edText = t; exam0 = ex;
+          var er = box.querySelector('#exDErr');
+          if (!examOk(x.date, x.slot, ex)) { er.textContent = 'Укажите время вашего осмотра: внутри интервала ' + x.slot + ' и не позже текущего. Будущую часть интервала записать нельзя.'; er.hidden = false; return; }
+          if (!confirmDraft(x.k.id, x.date, x.slot, t, ex)) return fail();
+          ed = null; edText = null; exam0 = ''; render(); toast('✓ ' + esc(x.k.label) + ', ' + esc(x.slot) + ' — в дневнике (осмотр ' + esc(ex) + ')'); return;
+        }
+        if (b.dataset.ddel != null) {
+          x = L[+b.dataset.ddel]; var e = x.k.days[x.date], saved = JSON.parse(JSON.stringify(e.drafts));
+          delete e.drafts[x.slot]; if (!Object.keys(e.drafts).length) delete e.drafts;
+          if (!saveOK(x.k)) { e.drafts = saved; return fail(); } render(); return;
+        }
+      };
+    }
+    render();
+  }
+  function draftBtn() {
+    var m = /^#kid-(.+)$/.exec(location.hash), id = m ? decodeURIComponent(m[1]) : null;
+    var onHome = location.hash === '#kids' || location.hash === '';
+    var old = document.getElementById('exDraftBtn');
+    var n = (onHome || id) ? draftList(id).filter(function (x) { return x.due; }).length : 0;
+    if (!n) { if (old) old.remove(); return; }
+    var lbl = '📝 Черновики к подтверждению: ' + n;
+    if (old) { if (old.textContent !== lbl) old.textContent = lbl; return; }
+    var anchor = onHome ? document.getElementById('exHome') : document.getElementById('exKidBtn'); if (!anchor) return;
+    var b = document.createElement('button'); b.type = 'button'; b.id = 'exDraftBtn'; b.className = 'btn ghost ex-draftbtn'; b.textContent = lbl;
+    b.onclick = function () { openDrafts(id); };
+    anchor.parentNode.insertBefore(b, anchor.nextSibling);
   }
 
   /* ================= ГЛАВНЫЙ ЭКРАН ================= */
@@ -609,7 +812,7 @@
     b.onclick = function () { open({ kid: decodeURIComponent(m[1]) }); };
     h1.parentNode.insertBefore(b, h1.nextSibling);
   }
-  function tick() { home(); tuck(); kidBtn(); }
+  function tick() { home(); tuck(); kidBtn(); draftBtn(); }
 
   var st = document.createElement('style');
   st.textContent =
@@ -641,11 +844,12 @@
     '.ex-dose{list-style:none;margin:0;padding:0}.ex-dose li{padding:8px 0;border-top:1px solid var(--line)}.ex-dose li.no p{text-decoration:line-through;opacity:.6}.ex-dose p{margin:3px 0 0;font-size:14px}.ex-dose b{font-family:var(--num)}' +
     '.ex-tact button{font-size:13.5px}.ex-sup{font-size:13px;color:#1e7a3c;margin:8px 0 4px}.ex-ag{margin:8px 0;padding:8px 10px;border-left:3px solid var(--warn);background:var(--warn-bg);border-radius:6px}.ex-ag p{margin:3px 0;font-size:13px}.ex-ag textarea{width:100%;box-sizing:border-box;margin-top:6px}' +
     '.ex-q{margin:4px 0 8px;padding:8px 10px;border-left:3px solid var(--accent);background:var(--accent-soft);border-radius:6px;font-size:13.5px;line-height:1.45}' +
+    '.ex-dr{color:var(--warn)}.ex-drow{margin:8px 0;padding:10px}.ex-dtx{white-space:normal;line-height:1.45;font-size:14.5px}.ex-draftbtn{display:block;width:100%;margin:8px 0}' +
     '.ex-out{width:100%;box-sizing:border-box;font-size:15px;line-height:1.5}.ex-slh{margin:12px 2px 4px;font-weight:700;font-size:14px;color:var(--accent)}.ex-mode{margin-top:8px}.ex-fcalc{margin-top:8px;padding:8px 10px;border-radius:10px;background:var(--accent-soft)}.ex-fcalc p{margin:3px 0;font-size:14px}.ex-vrow{padding:8px 0;border-top:1px solid var(--line)}.ex-vrow b{font-size:13px}.ex-vg{display:flex;gap:6px;margin:5px 0}.ex-vg .ex-in{flex:1;min-width:0;padding:7px 6px;font-size:15px;text-align:center}.ex-vrow>.ex-in{font-size:14px;padding:7px 9px}.ex-check{margin:10px 0;padding:10px 12px}.ex-c{margin:5px 0 0;font-size:13.5px;padding-left:20px;position:relative}.ex-c:before{position:absolute;left:0}.ex-c.ok:before{content:"✓";color:#1e7a3c}.ex-c.warn:before{content:"!";color:var(--warn);font-weight:700}.ex-c.bad:before{content:"⚠";color:var(--bad,#b3261e)}';
   document.head.appendChild(st);
 
   new MutationObserver(function () { clearTimeout(tick._t); tick._t = setTimeout(tick, 90); }).observe(document.body, { childList: true, subtree: true });
   window.addEventListener('hashchange', function () { setTimeout(tick, 160); });
   setTimeout(tick, 700);
-  window.__neoExpress = { dolS: dolS, open: open, parse: parse, build: build, cctx: cctx, ctext: ctext, state: function () { return E; }, events: eventPhrases };
+  window.__neoExpress = { dolS: dolS, drafts: draftList, openDrafts: openDrafts, confirmDraft: confirmDraft, shiftDate: shiftDate, open: open, parse: parse, build: build, cctx: cctx, ctext: ctext, state: function () { return E; }, events: eventPhrases, examOk: examOk, gate: gate, withExam: withExam, slotBounds: slotBounds, buildDay: function () { return buildDay(E); } };
 })();

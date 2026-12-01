@@ -7,11 +7,13 @@ KIDS = [kid('k1', 'Кювез 5 Сидоров', bd='2026-11-21', ga='25', bw='7
 TXT = 'Сидоров, пятые сутки, CPAP PEEP 6 FiO2 25, сатурация 92, ЧСС 156. Живот мягкий, кормление по 4 мл каждые 3 часа через зонд.'
 
 
-async def save_interval(page, flag=True, slot=None):
+async def save_interval(page, flag=True, slot=None, exam='auto'):
     await page.evaluate("f=>{ if(f) localStorage.setItem('neo.exp.memory','1'); else localStorage.removeItem('neo.exp.memory'); localStorage.setItem('neo.ex.day','0'); }", flag)
     await page.click('#exTExp'); await page.fill('#exText', TXT); await page.click('[data-kid="k1"]')
     if slot: await page.click('[data-slot="%s"]' % slot)
     await page.click('#exNext'); await page.wait_for_timeout(400)
+    if exam == 'auto': exam = '10:00' if slot == '08:30–12:00' else '15:40'
+    if exam: await page.fill('#exExam', exam)  # #10: без времени осмотра — только черновик
     await page.click('#exBuild'); await page.wait_for_selector('#exSave')
     await page.click('#exSave'); await page.wait_for_selector('.vundo.ex')
 
@@ -32,6 +34,15 @@ async def test_current_interval_creates_confirmed_events(browser, base):
     assert v['patient_id'] == 'k1' and v['status'] == 'confirmed' and v['author'] is None and v['source'] == 'dictation'
     assert v['data']['vitals']['spo2'] == {'value': 92, 'unit': '%'} and v['data']['vitals']['hr'] == {'value': 156, 'unit': '/мин'}
     assert v['event_time'].startswith('2026-11-26T16:0') and v['event_time'].endswith('+05:00') and v['recorded_at'] == v['event_time']
+    assert not errs, errs
+
+
+async def test_draft_without_exam_writes_nothing(browser, base):
+    # Черновик без времени осмотра (#10) — не подтверждённое наблюдение, в клиническую память не пишется.
+    page, errs, _ = await open_app(browser, base, KIDS, tools=False)
+    await save_interval(page, exam=None)
+    assert await events(page) == []
+    assert await page.evaluate("()=>localStorage.getItem('neo.cm.pending')") in (None, '[]', '{}')
     assert not errs, errs
 
 
