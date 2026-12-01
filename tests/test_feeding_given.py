@@ -98,3 +98,69 @@ async def test_dispatcher_feed_task_needs_flag(browser, base):
     S = await page.evaluate("()=>window.__neoDispatch.scan(window.__neo.kids())")
     assert S['totals']['feed'] == 0 and all(r['mem'] is None for r in S['rows'])
     assert not errs, errs
+
+
+# --- срок кормления привязан к действующему назначению (замечание review #24) ---
+
+async def plan_at(page, op, date, exam, every, now_iso, slot='08:30–12:00', pid='g1'):
+    return await page.evaluate("""a=>{ const r=__neoMemory.store.recordExpress({op:a[0], pid:a[5], date:a[1], slot:a[6], exam:a[2], f:{feed:'4', feedQ:a[3], feedRt:'зонд'}, now: Date.parse(a[4]), source:'manual'});
+      if(!r.ok || r.ids.length!==1) throw new Error(JSON.stringify(r)); return r.ids[0]; }""", [op, date, exam, every, now_iso, pid, slot])
+
+
+async def mark(page, date, hm, pid='g1'):
+    r = await page.evaluate("a=>window.__neoExpress.fluidAdd(a[0], {kind:'feed', date:a[1], hm:a[2], st:'given', ml:'4'})", [pid, date, hm])
+    assert r['ok'], r
+
+
+async def row(page, pid='g1'):
+    S = await page.evaluate("()=>window.__neoDispatch.scan(window.__neo.kids())")
+    return [r for r in S['rows'] if r['id'] == pid][0], S
+
+
+async def test_new_plan_ignores_mark_before_it(browser, base):
+    page, errs, _ = await open_app(browser, base, KIDS, now=(2026, 11, 26, 9, 1))
+    await flag(page)
+    await mark(page, '2026-11-25', '18:00')                           # вчера, до назначения
+    await plan_at(page, 'np', '2026-11-26', '09:00', 3, '2026-11-26T09:00:30+05:00')
+    g1, S = await row(page)
+    assert not [t for t in g1['tasks'] if t['kind'] == 'feed'] and S['totals']['feed'] == 0, 'срок не считается от отметки до назначения'
+    assert g1['feedUnknown'] is True
+    txt = await page.evaluate("()=>window.__neoDispatch.handover(window.__neoDispatch.scan(window.__neo.kids()))")
+    assert 'Срок кормления не вычисляется: после действующего назначения отметок кормления нет' in txt
+    assert not errs, errs
+
+
+async def test_changed_frequency_and_cancel(browser, base):
+    page, errs, _ = await open_app(browser, base, KIDS)              # сейчас 16:00
+    await flag(page)
+    await plan_at(page, 'pa', '2026-11-26', '09:00', 3, '2026-11-26T09:00:30+05:00')
+    await mark(page, '2026-11-26', '10:00')
+    g1, _ = await row(page)
+    assert [t['text'] for t in g1['tasks'] if t['kind'] == 'feed'] == ['кормление по назначению (каждые 3 ч): после отметки в 10:00 следующее не отмечено (ожидалось ≈13:00)']
+    pb = await plan_at(page, 'pb', '2026-11-26', '12:00', 2, '2026-11-26T12:00:30+05:00', '12:00–15:00')   # смена кратности
+    g1, _ = await row(page)
+    assert not [t for t in g1['tasks'] if t['kind'] == 'feed'] and g1['feedUnknown'] is True, 'отметка 10:00 — по прежней схеме'
+    await mark(page, '2026-11-26', '12:30')
+    g1, _ = await row(page)
+    assert [t['text'] for t in g1['tasks'] if t['kind'] == 'feed'] == ['кормление по назначению (каждые 2 ч): после отметки в 12:30 следующее не отмечено (ожидалось ≈14:30)']
+    assert g1['feedUnknown'] is False
+    r = await page.evaluate("id=>__neoMemory.store.cancelIds([id], {now: Date.parse('2026-11-26T15:00:00+05:00'), op:'t'})", pb)
+    assert r['ok'], r
+    g1, _ = await row(page)                                           # действует прежнее назначение (каждые 3 ч)
+    assert g1['mem']['every_h'] == 3 and g1['mem']['plan_at'] == '2026-11-26T09:00:00+05:00'
+    assert [t['text'] for t in g1['tasks'] if t['kind'] == 'feed'] == ['кормление по назначению (каждые 3 ч): после отметки в 12:30 следующее не отмечено (ожидалось ≈15:30)']
+    assert not errs, errs
+
+
+async def test_plan_across_midnight(browser, base):
+    page, errs, _ = await open_app(browser, base, KIDS, now=(2026, 11, 27, 3, 50))
+    await flag(page)
+    await mark(page, '2026-11-26', '22:00')                           # до назначения — не в счёт
+    await plan_at(page, 'pm', '2026-11-26', '23:00', 3, '2026-11-26T23:00:30+05:00', '21:00–24:00')
+    g1, _ = await row(page)
+    assert not [t for t in g1['tasks'] if t['kind'] == 'feed'] and g1['feedUnknown'] is True
+    await mark(page, '2026-11-26', '00:10')                           # дата смены; календарная — 27.11
+    g1, S = await row(page)
+    assert S['shift'] == '2026-11-26'
+    assert [t['text'] for t in g1['tasks'] if t['kind'] == 'feed'] == ['кормление по назначению (каждые 3 ч): после отметки в 00:10 следующее не отмечено (ожидалось ≈03:10)']
+    assert not errs, errs

@@ -2606,21 +2606,25 @@ window.__neoSaveErr = function (err, key) {
   function memOf(k, now) {
     var M = window.__neoMemory;
     if (!M || !M.store || !M.store.flagOn || !M.store.flagOn() || !M.stateAt || !M.stateText) return null;
-    try { var j = M.store.load(), st = M.stateAt(j, k.id, now + 1), t = M.stateText(st); t.every_h = st.feeding_plan && st.feeding_plan.value && st.feeding_plan.value.every_h || null; return t; } catch (e) { return null; }
+    try { var j = M.store.load(), st = M.stateAt(j, k.id, now + 1), t = M.stateText(st); t.every_h = st.feeding_plan && st.feeding_plan.value && st.feeding_plan.value.every_h || null; t.plan_at = st.feeding_plan ? st.feeding_plan.event_time : null; return t; } catch (e) { return null; }
   }
   /* Кормление по назначению: если в памяти есть назначение с кратностью, а после последней отметки кормления
      (любой: введено, частично, пропущено, отменено) прошло больше кратности + 30 мин — задача «не отмечено».
-     Без единой отметки срок не вычисляется: момент начала схемы неизвестен, он не выдумывается. */
-  var FEED_GRACE = 30;
-  function lastFeedMark(k) {
-    var a = ((k && k.fluid) || []).filter(function (x) { return x && x.kind === 'feed' && !x.void && x.date && x.hm; });
+     Срок считается только от отметки, сделанной НЕ РАНЬШЕ времени действующего назначения: отметка по прежней схеме
+     (до нового назначения или смены кратности) к новой схеме не привязана. Нет такой отметки — срок неизвестен,
+     задача не создаётся, в передаче пишется «срок не вычисляется». Момент начала схемы не выдумывается. */
+  var FEED_GRACE = 30, FEED_UNKNOWN = 'Срок кормления не вычисляется: после действующего назначения отметок кормления нет';
+  function markMs(x) { return new Date(x.date + 'T' + x.hm + ':00').getTime(); }
+  function lastFeedMark(k, sinceMs) {
+    var a = ((k && k.fluid) || []).filter(function (x) { return x && x.kind === 'feed' && !x.void && x.date && x.hm && !(markMs(x) < sinceMs); });
     a.sort(function (x, y) { return (x.date + x.hm) < (y.date + y.hm) ? -1 : 1; });
     return a.length ? a[a.length - 1] : null;
   }
   function feedTask(k, mem, now) {
-    if (!mem || !mem.every_h) return null;
-    var m = lastFeedMark(k); if (!m) return null;
-    var t0 = new Date(m.date + 'T' + m.hm + ':00').getTime(), due = t0 + mem.every_h * 3600000;
+    if (!mem || !mem.every_h || !mem.plan_at) return null;
+    var since = Date.parse(mem.plan_at); if (isNaN(since)) return null;
+    var m = lastFeedMark(k, since); if (!m) return null;
+    var t0 = markMs(m), due = t0 + mem.every_h * 3600000;
     if (isNaN(t0) || now < due + FEED_GRACE * 60000) return null;
     var d = new Date(due), hm = pad(d.getHours()) + ':' + pad(d.getMinutes());
     return { kind: 'feed', slot: null, text: 'кормление по назначению (каждые ' + String(mem.every_h).replace('.', ',') + ' ч): после отметки в ' + m.hm + ' следующее не отмечено (ожидалось ≈' + hm + ')' };
@@ -2633,7 +2637,8 @@ window.__neoSaveErr = function (err, key) {
     var rows = (kids || []).filter(function (k) { return k && !k.out; }).map(function (k) {
       var slots = kidSlots(k, shift, now), mem = o.mem === false ? null : memOf(k, now), tasks = tasksOf(slots);
       var ft = shift === cur ? feedTask(k, mem, now) : null; if (ft) tasks.push(ft);
-      return { id: k.id, label: k.label || '', dol: dolOf(k, shift), slots: slots, tasks: tasks, mem: mem };
+      var fu = shift === cur && !!(mem && mem.every_h && mem.plan_at) && !lastFeedMark(k, Date.parse(mem.plan_at));
+      return { id: k.id, label: k.label || '', dol: dolOf(k, shift), slots: slots, tasks: tasks, mem: mem, feedUnknown: fu };
     });
     var totals = { kids: rows.length, confirm: 0, missing: 0, feed: 0, clean: 0 };
     rows.forEach(function (r) { r.tasks.forEach(function (t) { totals[t.kind]++; }); if (!r.tasks.length) totals.clean++; });
@@ -2658,6 +2663,7 @@ window.__neoSaveErr = function (err, key) {
         if (r.mem.support) L.push('  Поддержка (последнее известное, ' + atText(r.mem.support.at) + '): ' + r.mem.support.text);
         if (r.mem.feeding) L.push('  Кормление назначено (' + atText(r.mem.feeding.at) + '): ' + r.mem.feeding.text);
         if (r.mem.given) L.push('  Последнее отмеченное кормление (' + atText(r.mem.given.at) + '): ' + r.mem.given.text);
+        if (r.feedUnknown) L.push('  ' + FEED_UNKNOWN);
         if (r.mem.vitals) L.push('  Показатели (последние известные, ' + (r.mem.vitals.mixed ? 'с ' : '') + atText(r.mem.vitals.at) + '): ' + r.mem.vitals.text);
       }
       L.push(r.tasks.length ? '  Не оформлено: ' + r.tasks.map(function (t) { return t.text; }).join('; ') : '  Дневник за прошедшие интервалы оформлен');
@@ -2698,7 +2704,7 @@ window.__neoSaveErr = function (err, key) {
           (r.dol ? '<p class="meta">' + esc(dolText(r.dol)) + '</p>' : '') +
           '<div class="dp-row">' + r.slots.map(cell).join('') + '</div>' +
           (r.tasks.length ? '<ul class="dp-t">' + r.tasks.map(function (t) { return '<li class="' + t.kind + '">' + esc(t.text) + '</li>'; }).join('') + '</ul>' : '<p class="meta">Прошедшие интервалы оформлены.</p>') +
-          (r.mem ? '<p class="meta dp-m">' + [r.mem.support && ('Поддержка: ' + esc(r.mem.support.text) + ' (' + esc(atText(r.mem.support.at)) + ')'), r.mem.feeding && ('Кормление назначено: ' + esc(r.mem.feeding.text) + ' (' + esc(atText(r.mem.feeding.at)) + ')'), r.mem.given && ('Последнее отмеченное кормление: ' + esc(r.mem.given.text) + ' (' + esc(atText(r.mem.given.at)) + ')'), r.mem.vitals && ('Последние показатели: ' + esc(r.mem.vitals.text) + ' (' + (r.mem.vitals.mixed ? 'с ' : '') + esc(atText(r.mem.vitals.at)) + ')')].filter(Boolean).join('<br>') + '</p>' : '') +
+          (r.mem ? '<p class="meta dp-m">' + [r.mem.support && ('Поддержка: ' + esc(r.mem.support.text) + ' (' + esc(atText(r.mem.support.at)) + ')'), r.mem.feeding && ('Кормление назначено: ' + esc(r.mem.feeding.text) + ' (' + esc(atText(r.mem.feeding.at)) + ')'), r.mem.given && ('Последнее отмеченное кормление: ' + esc(r.mem.given.text) + ' (' + esc(atText(r.mem.given.at)) + ')'), r.feedUnknown && FEED_UNKNOWN, r.mem.vitals && ('Последние показатели: ' + esc(r.mem.vitals.text) + ' (' + (r.mem.vitals.mixed ? 'с ' : '') + esc(atText(r.mem.vitals.at)) + ')')].filter(Boolean).join('<br>') + '</p>' : '') +
           (r.tasks.some(function (t) { return t.kind === 'confirm'; }) && window.__neoExpress && window.__neoExpress.openDrafts ? '<div class="actions"><button type="button" class="btn ghost" data-drafts="' + esc(r.id) + '">📝 Подтвердить черновики</button></div>' : '') +
           '</section>';
       }).join('') : '<p class="muted">' + (UI.only && S.rows.length ? 'Задач нет: всё оформлено.' : 'В отделении нет детей.') + '</p>');

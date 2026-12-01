@@ -79,7 +79,7 @@ async def test_memory_last_known_with_event_time(browser, base):
     assert m['feeding']['text'] == '4 мл каждые 3 ч, зонд', m
     assert 'ЧСС 156' in m['vitals']['text'] and m['vitals']['mixed'] is False, m
     other = [r for r in S['rows'] if r['id'] == 'a2'][0]['mem']
-    assert other == {'support': None, 'feeding': None, 'vitals': None, 'given': None, 'every_h': None}, 'события одного ребёнка не видны у другого'
+    assert other == {'support': None, 'feeding': None, 'vitals': None, 'given': None, 'every_h': None, 'plan_at': None}, 'события одного ребёнка не видны у другого'
     txt = await page.evaluate("()=>window.__neoDispatch.handover(window.__neoDispatch.scan(window.__neo.kids()))")
     assert 'Поддержка (последнее известное, 26.11 15:50): CPAP' in txt and 'Кормление назначено (26.11 15:50): 4 мл каждые 3 ч, зонд' in txt
     assert not errs, errs
