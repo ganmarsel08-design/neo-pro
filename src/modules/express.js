@@ -728,7 +728,7 @@
         // нет осмотра или интервал в будущем — только черновик, как в режиме «весь день»
         var kq = getKid(E.kid); kq.days = kq.days || {}; var hadQ = !!kq.days[E.date], eq = kq.days[E.date] || (kq.days[E.date] = {}), snapQ = JSON.stringify(eq);
         var bq = out.replace(/^.*\n/, '').replace(/^\n/, '').trim(); if (!bq) return;
-        eq.drafts = eq.drafts || {}; eq.drafts[E.slot] = { text: bq, same: null, at: Date.now(), src: 'express' };
+        eq.drafts = eq.drafts || {}; eq.drafts[E.slot] = { text: bq, same: null, at: Date.now(), src: 'express', f: cmVals(E.f), fsrc: (E.text || '').trim() ? 'dictation' : 'manual' };
         if (!saveOK(kq)) { if (hadQ) kq.days[E.date] = JSON.parse(snapQ); else delete kq.days[E.date]; b.textContent = '⚠ Не сохранено — память заполнена. Текст на экране сохранён; освободите память и нажмите снова'; return; }
         lsSet('kid', kq.id); closeSheet(); try { if (N().rerender) N().rerender(); } catch (x) { }
         toast('✓ ' + esc(kq.label) + ': черновик ' + esc(E.slot) + ' — подтвердите после осмотра'); return;
@@ -751,7 +751,7 @@
         var label = esc(kk.label) + ': дневник ' + ddmm(E.date) + ' ' + esc(E.slot), cm = { ids: [], fail: false, op: null };
         if (useCm) {
           var t0 = Date.now();
-          cm.op = { op: 'xo-' + kk.id + '-' + t0, pid: kk.id, date: E.date, slot: E.slot, f: JSON.parse(JSON.stringify(E.f)), now: t0, source: (E.text || '').trim() ? 'dictation' : 'manual' };
+          cm.op = { op: 'xo-' + kk.id + '-' + t0, pid: kk.id, date: E.date, slot: E.slot, exam: E.exam, f: JSON.parse(JSON.stringify(E.f)), now: t0, source: (E.text || '').trim() ? 'dictation' : 'manual' };
           try { M.store.addPending(cm.op); } catch (x) { }                // переживает перезагрузку: модуль памяти повторит при запуске
         }
         var record = function () {
@@ -815,7 +815,28 @@
     return out;
   }
   // exam — время осмотра врача (внутри интервала, не в будущем); при ошибке сохранения состояние дневника и черновика возвращается
+  // только значения, которые переносятся в клиническую память (без текста диктовки и данных пациента)
+  var CMK = ['hr', 'rr', 'spo2', 't', 'mode', 'fio2', 'peep', 'pip', 'feed', 'feedQ', 'feedRt', 'feedTp'];
+  function cmVals(f) { var o = {}; CMK.forEach(function (k) { if (f && f[k] != null && f[k] !== '') o[k] = f[k]; }); return o; }
+  function norm(s) { return String(s || '').replace(/\s+/g, ' ').trim(); }
+  /* Подтверждённый черновик → клиническая память (эксперимент, под флагом neo.exp.memory).
+     Время события = время осмотра врача; черновики режима «весь день» значений не хранят и событий не создают.
+     Если врач правил текст при подтверждении, значения из сеанса могут не совпадать с записью — тогда события не создаются. */
+  function draftToMemory(k, date, slot, dr, exam, asIs) {
+    var M = window.__neoMemory, st = M && M.store;
+    if (!st || !st.recordExpress || !st.flagOn || !st.flagOn() || !dr.f) return { state: 'off', ids: [] };
+    if (!asIs) return { state: 'edited', ids: [] };
+    var t0 = Date.now(), r = { state: 'failed', ids: [], op: { op: 'xd-' + k.id + '-' + t0, pid: k.id, date: date, slot: slot, exam: exam, f: dr.f, now: t0, source: dr.fsrc === 'dictation' ? 'dictation' : 'manual' } };
+    try { st.addPending(r.op); } catch (x) { }
+    r.record = function () {
+      var cr; try { cr = st.recordExpress(r.op); } catch (x) { cr = { ok: false, error: 'exception' }; }
+      if (cr && cr.ok) { r.ids = cr.ids || []; r.state = r.ids.length ? 'done' : 'empty'; try { st.dropPending(r.op.op); } catch (x) { } } else r.state = 'failed';
+      return r.state !== 'failed';
+    };
+    r.record(); return r;
+  }
   function confirmDraft(kid, date, slot, text, exam) {
+    confirmDraft.cm = null;
     var k = getKid(kid), e = k && k.days && k.days[date], dr = e && e.drafts && e.drafts[slot]; if (!dr) return false;
     if (!slotDue(date, slot)) return false; // будущий интервал подтвердить нельзя
     if (!examOk(date, slot, exam)) return false; // без времени осмотра внутри интервала — нельзя
@@ -824,8 +845,9 @@
     var hy = dr.hy; text = refreshHydro(text, hy, k, date); // гидробаланс пересчитывается по актуальным событиям непосредственно перед записью
     var body = withExam(text.trim(), exam), val = prev ? prev.replace(/\s+$/, '') + '\n\n' + body : body;
     if (first) e.note = val; else { e.slotNote = e.slotNote || {}; e.slotNote[slot] = val; }
+    var asIs = dr.f && norm(text) === norm(refreshHydro(dr.text, hy, k, date)); // текст подтверждён без правок — значения сеанса совпадают с записью
     delete e.drafts[slot]; if (!Object.keys(e.drafts).length) delete e.drafts; if (hy) stampHydro(k, e, date); markExam(e, slot, exam);
-    if (saveOK(k)) return true;
+    if (saveOK(k)) { confirmDraft.cm = draftToMemory(k, date, slot, dr, exam, asIs); return true; }
     if (snap.note != null) e.note = snap.note; else delete e.note; if (snap.sn) e.slotNote = snap.sn; else delete e.slotNote; e.drafts = snap.dr; if (snap.hs) e.hsrc = snap.hs; else delete e.hsrc; if (snap.ex) e.exams = snap.ex; else delete e.exams;
     return false;
   }
@@ -857,7 +879,14 @@
           var er = box.querySelector('#exDErr');
           if (!examOk(x.date, x.slot, ex)) { er.textContent = 'Укажите время вашего осмотра: внутри интервала ' + x.slot + ' и не позже текущего. Будущую часть интервала записать нельзя.'; er.hidden = false; return; }
           if (!confirmDraft(x.k.id, x.date, x.slot, t, ex)) return fail();
-          ed = null; edText = null; exam0 = ''; render(); toast('✓ ' + esc(x.k.label) + ', ' + esc(x.slot) + ' — в дневнике (осмотр ' + esc(ex) + ')'); return;
+          ed = null; edText = null; exam0 = ''; render();
+          var lbl = '✓ ' + esc(x.k.label) + ', ' + esc(x.slot) + ' — в дневнике (осмотр ' + esc(ex) + ')', cmr = confirmDraft.cm;
+          var cmDone = function () { toast(lbl + (cmr.state === 'done' ? ' · ✓ клиническая память' : '')); };
+          var cmFail = function () { toast(lbl + ' · ⚠ в клиническую память НЕ записано', 'Повторить запись в память', function () { if (cmr.record()) cmDone(); else cmFail(); }, true); };
+          if (!cmr || cmr.state === 'off') toast(lbl);
+          else if (cmr.state === 'edited') toast(lbl + ' · клиническая память: текст изменён вручную — значения не перенесены');
+          else if (cmr.state === 'failed') cmFail(); else cmDone();
+          return;
         }
         if (b.dataset.ddel != null) {
           x = L[+b.dataset.ddel]; var e = x.k.days[x.date], saved = JSON.parse(JSON.stringify(e.drafts));
