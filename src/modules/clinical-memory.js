@@ -169,6 +169,20 @@
     return st;
   }
 
+  /* Краткие строки «последнее известное» для диспетчера и передачи дежурства: только подтверждённые события, с их временем.
+     Это не актуальный осмотр — вызывающий обязан подписывать строки как «последнее известное». */
+  function stateText(st) {
+    var out = { support: null, feeding: null, vitals: null };
+    if (!st) return out;
+    if (st.support) out.support = { text: supportText(st.support.value, st.support.params), at: st.support.event_time };
+    if (st.feeding_plan) out.feeding = { text: feedText(st.feeding_plan.value, true), at: st.feeding_plan.event_time };
+    var vs = {}, at = null, times = {};
+    VITAL_ORDER.forEach(function (k) { var f = st.vitals && st.vitals[k]; if (f) { vs[k] = { value: f.value, unit: f.unit }; times[f.event_time] = 1; if (!at || parseTime(f.event_time) < parseTime(at)) at = f.event_time; } });
+    // at — самое раннее из показанных (ни одно значение не старше подписи); mixed — значения из разных моментов
+    if (Object.keys(vs).length) out.vitals = { text: vitalsText(vs), at: at, mixed: Object.keys(times).length > 1 };
+    return out;
+  }
+
   /* ---------- черновик интервала ---------- */
   function lowerFirst(s) { s = String(s || ''); return s.length > 1 && s.slice(1, 2) === s.slice(1, 2).toLowerCase() ? s.charAt(0).toLowerCase() + s.slice(1) : s; }
   function dot(s) { s = String(s || '').trim(); return /[.!?]$/.test(s) ? s : s + '.'; }
@@ -408,7 +422,7 @@
     SLOTS: SLOTS, TYPES: TYPES, SOURCES: SOURCES, STATUSES: STATUSES, VITALS: VITALS, SUPPORT: SUPPORT,
     parseTime: parseTime, isoLocal: isoLocal, shiftOf: shiftOf, interval: interval, intervalOf: intervalOf,
     validateEvent: validateEvent, emptyJournal: emptyJournal, append: append, effective: effective, relevantIds: relevantIds,
-    journalRevision: journalRevision, stateAt: stateAt, buildDraft: buildDraft, confirm: confirm, docStale: docStale,
+    journalRevision: journalRevision, stateAt: stateAt, stateText: stateText, buildDraft: buildDraft, confirm: confirm, docStale: docStale,
     exportDoc: exportDoc, exportDraft: exportDraft, exportFinal: exportFinal, mergeJournals: mergeJournals,
     correction: correction, cancel: cancel, fromKidLog: fromKidLog, fromExpress: fromExpress, canon: canon
   };

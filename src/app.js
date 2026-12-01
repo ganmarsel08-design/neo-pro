@@ -29106,6 +29106,7 @@
         : O0
           ? e === "kids" ||
             e === "round" ||
+            e === "disp" ||
             e.startsWith("kid") ||
             e === "case" ||
             ["manip", "descr", "labs"].includes(e)
@@ -29175,6 +29176,7 @@
     if (e === "calc-cchd") return f9();
     if (e === "case") return Ba();
     if (e === "round" && window.__neoRound) return window.__neoRound(J);
+    if (e === "disp" && window.__neoDisp) return window.__neoDisp(J);
     if (e === "kids") return pc();
     if (e.startsWith("kid-")) return at(e.slice(4));
     if (e === "vent") return ha();

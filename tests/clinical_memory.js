@@ -321,6 +321,15 @@ test('экспресс: событие попадает в черновик св
   assert.ok(d.source_event_ids.includes(r.ids[0]) && /ЧСС 150/.test(d.text), d.text);
 });
 
+test('stateText: последнее известное — только подтверждённое, с временем события; разные моменты помечены', () => {
+  let r = M.fromExpress(M.emptyJournal(), { pid: A, date: '2026-11-29', slot: '12:00–15:00', f: { hr: 150, mode: 'CPAP', peep: 6, feed: '4', feedQ: 3 }, now: NOW_IN });
+  r = M.fromExpress(r.journal, { pid: A, date: '2026-11-29', slot: '12:00–15:00', f: { spo2: 93 }, now: NOW_IN + 20 * 60000 });
+  const t = M.stateText(M.stateAt(r.journal, A, NOW_IN + 3600000));
+  assert.strictEqual(t.support.text, 'CPAP, PEEP 6 см вод.ст.'); assert.strictEqual(t.support.at, '2026-11-29T13:10:00+05:00');
+  assert.strictEqual(t.feeding.text, '4 мл каждые 3 ч');
+  assert.ok(t.vitals.mixed && t.vitals.at === '2026-11-29T13:10:00+05:00' && /ЧСС 150/.test(t.vitals.text) && /SpO2 93/.test(t.vitals.text), JSON.stringify(t.vitals));
+  assert.deepStrictEqual(M.stateText(M.stateAt(M.emptyJournal(), A, NOW_IN)), { support: null, feeding: null, vitals: null });
+});
 test('экспресс: время осмотра врача = event_time, recorded_at = момент записи; прошлый интервал допустим', () => {
   const r = M.fromExpress(M.emptyJournal(), { pid: A, date: '2026-11-29', slot: '08:30–12:00', exam: '10:05', f: XF, now: NOW_IN, source: 'manual' });
   assert.ok(r.ok && r.ids.length === 2, JSON.stringify(r));
