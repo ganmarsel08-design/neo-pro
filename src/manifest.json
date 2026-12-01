@@ -19,6 +19,12 @@
   "minify": false
  },
  {
+  "file": "src/modules/egress-guard.js",
+  "type": "script",
+  "attrs": "id=\"egress-guard\"",
+  "minify": false
+ },
+ {
   "type": "text",
   "text": "\n"
  },
