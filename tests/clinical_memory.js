@@ -340,5 +340,13 @@ test('экспресс: время осмотра вне интервала, в 
   assert.ok(r.ids.length === 2, 'осмотр ровно сейчас допустим');
 });
 
+test('экспресс: интервал дневника «21:00–24:00» совпадает с интервалом журнала «21:00–00:00»', () => {
+  const now = T('2026-11-29T22:15:00+05:00');
+  let r = M.fromExpress(M.emptyJournal(), { pid: A, date: '2026-11-29', slot: '21:00–24:00', f: { hr: 150 }, now });
+  assert.ok(r.ok && r.ids.length === 1, JSON.stringify(r));
+  r = M.fromExpress(M.emptyJournal(), { pid: A, date: '2026-11-29', slot: '21:00–24:00', exam: '21:40', f: { hr: 150 }, now });
+  assert.ok(r.ids.length === 1 && r.journal.events[0].event_time === '2026-11-29T21:40:00+05:00', JSON.stringify(r));
+});
+
 console.log((n - failed) + '/' + n + ' тестов клинической памяти прошли');
 process.exit(failed ? 1 : 0);

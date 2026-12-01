@@ -340,7 +340,7 @@
   function fromExpress(journal, o) {
     o = o || {}; var j = journal || emptyJournal();
     if (typeof o.pid !== 'string' || !o.pid || BED_RE.test(o.pid)) return { ok: false, error: 'bad_patient' };
-    var now = o.now, iv, tEv = now;
+    var now = o.now, iv, tEv = now, slot = String(o.slot || '').replace(/[-–]24:00$/, '–00:00'); // в дневнике «21:00–24:00», в журнале «21:00–00:00»
     if (typeof now !== 'number' || !isFinite(now)) return { ok: true, journal: j, ids: [], skipped: 'not_current_interval' };
     if (o.exam != null) {
       // время осмотра врача (ЧЧ:ММ) — момент наблюдения. Должно лежать внутри интервала o.slot смены o.date и не в будущем.
@@ -348,11 +348,11 @@
       var em = /^(\d{2}):(\d{2})$/.exec(String(o.exam)), ems = null;
       if (em && +em[1] < 24 && +em[2] < 60 && validDate(o.date)) ems = at(o.exam < '08:30' ? addDay(o.date) : o.date, o.exam);
       iv = ems != null ? intervalOf(ems) : null;
-      if (!iv || iv.shift_date !== o.date || iv.label !== o.slot || ems > now) return { ok: true, journal: j, ids: [], skipped: 'bad_exam' };
+      if (!iv || iv.shift_date !== o.date || iv.label !== slot || ems > now) return { ok: true, journal: j, ids: [], skipped: 'bad_exam' };
       tEv = ems;
     } else {
       iv = intervalOf(now);
-      if (!iv || iv.shift_date !== o.date || iv.label !== o.slot) return { ok: true, journal: j, ids: [], skipped: 'not_current_interval' };
+      if (!iv || iv.shift_date !== o.date || iv.label !== slot) return { ok: true, journal: j, ids: [], skipped: 'not_current_interval' };
     }
     var f = o.f || {}, t = isoLocal(tEv), tRec = isoLocal(now), src = o.source === 'dictation' ? 'dictation' : 'manual', evs = [];
     var base = function (type, data) { return { event_id: 'ex-' + fnv(o.pid + '|' + now + '|' + (tEv === now ? '' : tEv + '|') + type + '|' + canon(data)), patient_id: o.pid, event_time: t, recorded_at: tRec, source: src, author: o.author == null ? null : o.author, status: 'confirmed', type: type, data: data, supersedes: null, revision: 1 }; };
