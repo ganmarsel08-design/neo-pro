@@ -97,9 +97,24 @@
 
   /* ================= КАРТОЧКИ ЗАБОЛЕВАНИЙ (conds.js) ================= */
   var C = function () { return window.__neoConds; };
+  // Единый вход расчёта доз: только строгие конечные положительные числа; масса — ТЕКУЩАЯ, названная врачом (масса при рождении для доз не подставляется);
+  // возраст/срок не подставляются нулями — null означает «неизвестно», и режимы, зависящие от них, не выбираются.
+  function numS(x) { if (x == null) return null; if (typeof x === 'number') return isFinite(x) && x > 0 ? x : null; var s = String(x).trim(); if (!/^\d+(?:[.,]\d+)?$/.test(s)) return null; var v = parseFloat(s.replace(',', '.')); return isFinite(v) && v > 0 ? v : null; }
+  // Сутки жизни — отдельный валидатор (домен другой, чем у массы). Уточнение врача-владельца 30.11.2026:
+  // «Дамумед считает с 0 суток, но фактически — с 1». Поэтому:
+  //  • ввод/диктовка и текст для Дамумед — счёт С НУЛЯ (день рождения = 0-е сутки), b.dol0;
+  //  • клиника (выбор режимов и границы карточек) — ФАКТИЧЕСКИЕ сутки, счёт с 1, b.dol = dol0 + 1 (как G0 в app.js);
+  //  • на экране оба числа подписаны явно. Клинические пороги не менялись.
+  // Дробь, отрицательное, текст → null. Введённые сутки, расходящиеся с датой рождения, — конфликт: режим по возрасту не выбирается.
+  function dolS(x) { if (x == null || x === '') return null; var s = String(x).trim(); if (!/^\d{1,3}$/.test(s)) return null; return +s; }
+  function dol0(k, date) { var v = dol(k, date); return v != null ? dolS(v - 1) : null; }
   function base(E) {
-    var k = E.kid && E.kid !== '-' ? getKid(E.kid) : null;
-    return { k: k, ga: k ? num(k.ga) : null, dol: E.f.dol != null ? num(E.f.dol) : (k ? dol(k, E.date) : null), w: num(E.f.w) || (k ? num(k.bw) : null), f: E.f, date: E.date };
+    var k = E.kid && E.kid !== '-' ? getKid(E.kid) : null, typedRaw = E.f.dol, hasTyped = typedRaw != null && typedRaw !== '';
+    var typed = hasTyped ? dolS(typedRaw) : null, calc = k ? dol0(k, E.date) : null, issue = null;
+    if (hasTyped && typed == null) issue = 'invalid';
+    else if (typed != null && calc != null && typed !== calc) issue = 'conflict';
+    var d0 = issue ? null : (typed != null ? typed : calc);
+    return { k: k, ga: k ? numS(k.ga) : null, dol: d0 != null ? d0 + 1 : null, dol0: d0, dolIssue: issue, dolCalc: calc, w: numS(E.f.w), wBasis: numS(E.f.w) ? 'current' : null, wBirth: k ? numS(k.bw) : null, f: E.f, date: E.date };
   }
   function cctx(E, e) { var d = C().by[e.id]; return d.ctx(e.st, base(E)); }
   function ctext(E, e) {
@@ -254,8 +269,8 @@
     L.push(dmy(E.date) + ' ' + E.slot);
     L.push(vitals(f, inv));
     var hd = [];
-    var d = f.dol != null ? f.dol : (k ? dol(k, E.date) : null);
-    if (d) hd.push(d + '-е сутки жизни'); if (k && k.ga) hd.push('ГВ ' + k.ga + ' нед');
+    var d = f.dol != null ? dolS(f.dol) : (k ? dol0(k, E.date) : null);
+    if (d != null) hd.push(d + '-е сутки жизни'); if (k && k.ga) hd.push('ГВ ' + k.ga + ' нед');
     if (f.w) hd.push('масса ' + f.w + ' г' + (k && num(k.bw) ? ' (при рождении ' + k.bw + ' г)' : ''));
     var p = [];
     if (hd.length) p.push(cap(hd.join(', ')) + '.');
@@ -313,7 +328,7 @@
       '<label class="ex-dpick' + (E.date !== tdy && E.date !== yst ? ' on' : '') + '">📅 <input type="date" id="exDate" value="' + esc(E.date) + '"></label></div>' +
       '<div class="chips ex-mode">' + chip('data-day', '1', '📅 Весь день — все интервалы', E.day) + chip('data-day', '0', 'Один интервал', !E.day) + '</div>' +
       (E.day ? '' : '<div class="chips ex-slots">' + F0.map(function (s) { return chip('data-slot', s, s, s === E.slot); }).join('') + '</div>') +
-      '<p class="meta ex-l">Кто' + (E.auto ? ' <span class="ex-auto">найден по диктовке</span>' : '') + '</p><div class="chips ex-kids">' + kids.map(function (k) { var d = dol(k, E.date); return chip('data-kid', k.id, esc(k.label || 'Ребёнок') + (d ? ' · ' + d + ' сут' : ''), k.id === E.kid); }).join('') + chip('data-kid', '-', 'Без карточки', E.kid === '-') + '</div>' +
+      '<p class="meta ex-l">Кто' + (E.auto ? ' <span class="ex-auto">найден по диктовке</span>' : '') + '</p><div class="chips ex-kids">' + kids.map(function (k) { var d = dol0(k, E.date); return chip('data-kid', k.id, esc(k.label || 'Ребёнок') + (d != null ? ' · ' + d + ' сут (Дамумед) / ' + (d + 1) + '-е факт.' : ''), k.id === E.kid); }).join('') + chip('data-kid', '-', 'Без карточки', E.kid === '-') + '</div>' +
       '<p class="meta ex-l">Говорите, как удобно</p>' +
       '<div class="ex-ta"><textarea id="exText" rows="7" class="ctext" placeholder="Кювез 5, пятые сутки, масса 1080, CPAP, PEEP 6, FiO₂ 25, сатурация 92, ЧСС 156. Живот мягкий, кормление по 4 мл каждые 3 часа, переносит. ЭхоКГ: ОАП 2,1 мм, сброс слева направо, ЛП/Ао 1,6.">' + esc(E.text) + '</textarea>' +
       (SR ? '<button type="button" class="ex-mic" id="exMic" aria-label="Диктовать">🎙</button>' : '') + '</div>' +
@@ -378,7 +393,7 @@
   var MK = { 'самостоятельное дыхание': 'none', 'CPAP': 'niv', 'неинвазивная ИВЛ (NIPPV)': 'niv', 'ИВЛ': 'inv', 'ВЧ ИВЛ': 'inv', 'высокопоточные канюли': 'o2' };
   function fieldHTML(fd) {
     var key = fd[0], v = E.f[key], miss = v == null || v === '';
-    if (key === 'dol' && miss && E.kid !== '-') { var kk = getKid(E.kid); var dd = kk ? dol(kk, E.date) : null; if (dd) { v = dd; miss = false; } }
+    if (key === 'dol' && miss && E.kid !== '-') { var kk = getKid(E.kid); var dd = kk ? dol0(kk, E.date) : null; if (dd != null) { v = dd; miss = false; } }
     if (key === 'w' && miss) miss = false; // масса не обязательна
     if (['pip', 'peep', 'map'].indexOf(key) >= 0 && (E.f.modeK === 'none' || E.f.modeK === 'o2' || !E.f.modeK)) return '';
     if (key === 'rr' && E.f.modeK === 'inv') return '';
@@ -495,7 +510,7 @@
   function cardInner(e) {
     var d = C().by[e.id], b = base(E), c = d.ctx(e.st, b), stt = d.status(c), w = d.world(c), ds = d.doses(c), dis = d.disagree(c) || [];
     var h = '<div class="ex-ph"><h3>' + d.icon + ' ' + esc(d.name) + '</h3><span class="ex-tag ' + stt[0] + '">' + esc(stt[1]) + '</span><button type="button" class="ex-x ex-cdel" data-cdel="' + e.id + '" aria-label="Убрать карточку">✕</button></div>' +
-      '<p class="meta">' + [b.ga ? b.ga + ' нед' : 'срок не указан', b.dol ? b.dol + '-е сутки' : 'сутки не указаны', b.w ? 'масса ' + b.w + ' г' : 'масса не указана'].join(' · ') + '</p>';
+      '<p class="meta">' + [b.ga ? b.ga + ' нед' : 'срок не указан', b.dol0 != null ? b.dol0 + '-е сутки по Дамумед (с 0) = ' + b.dol + '-е фактические' : 'сутки не указаны', b.w ? 'масса ' + b.w + ' г' : 'масса не указана'].join(' · ') + '</p>';
     var nums = d.q.filter(function (q) { return q.t === 'num' || q.t === 'txt'; }), rest = d.q.filter(function (q) { return !(q.t === 'num' || q.t === 'txt'); });
     if (nums.length) h += '<div class="ex-grid">' + nums.map(function (q) { return qHTML(e, q, c); }).join('') + '</div>';
     h += rest.map(function (q) { return qHTML(e, q, c); }).join('');
@@ -509,7 +524,7 @@
     if (d.ci && !c.gate) h += qHTML(e, { k: d.ci.k, l: d.ci.l, t: 'multi', o: d.ci.o }, c).replace('class="chips', 'class="chips ex-ci');
     if (ds !== null || !d.kzOnly) h += ds ? '<h4 class="ex-wh">💊 Дозы на массу ' + b.w + ' г</h4><ul class="ex-dose">' + ds.map(function (x) {
       return '<li class="' + (x.bad ? 'no' : '') + '"><b>' + esc(x.n) + '</b>' + (x.bad ? ' <span class="ex-tag bad">противопоказан</span>' : '') + (x.note ? ' <span class="ex-tag warn">' + esc(x.note) + '</span>' : '') + '<p>' + x.t + '</p><span class="ex-src">' + esc(x.s) + '</span></li>';
-    }).join('') + '</ul><p class="ex-src">Расчёт по формуле на текущую массу. Форму выпуска, разведение и скорость введения сверьте с инструкцией.</p>' : (d.doses && !d.kzOnly ? '<p class="meta">Укажите массу — посчитаю дозы.</p>' : '');
+    }).join('') + '</ul><p class="ex-src">Расчёт по формуле на текущую массу. Форму выпуска, разведение и скорость введения сверьте с инструкцией.</p>' : (d.doses && !d.kzOnly ? '<p class="meta">Дозы скрыты: укажите ТЕКУЩУЮ массу (число, г). Масса при рождении' + (b.wBirth ? ' (' + b.wBirth + ' г)' : '') + ' для расчёта доз не используется.</p>' : '');
     h += '<h4 class="ex-wh">Ваше решение</h4><div class="chips ex-tact">' + d.tact.map(function (t) { return chip('data-ctact="' + e.id + '" data-v', t[0], esc(t[1]), e.tact === t[0]); }).join('') + '</div>';
     if (e.tact) {
       var j = d.judge(e.tact, c);
@@ -624,13 +639,49 @@
           if (exPrev) ee.exams = JSON.parse(exPrev); else delete ee.exams; if (!Object.keys(ee).length) delete kk.days[E.date];
           b.textContent = '⚠ Не сохранено — память заполнена. Текст на экране сохранён; освободите память и нажмите снова'; return;
         } lsSet('kid', kk.id);
+        // клиническая память (эксперимент, под флагом): значения этого сеанса → подтверждённые события, только для текущего интервала.
+        // Ревью #20 (P0): дневник и журнал — две записи; их исход показывается раздельно, отказ журнала не скрывается.
+        // Операция имеет устойчивый id; id событий детерминированы, поэтому повтор (кнопкой или после перезагрузки) не дублирует.
+        var M = window.__neoMemory, useCm = !!(M && M.store && M.store.recordExpress && M.store.flagOn && M.store.flagOn());
+        var label = esc(kk.label) + ': дневник ' + ddmm(E.date) + ' ' + esc(E.slot), cm = { ids: [], fail: false, op: null };
+        if (useCm) {
+          var t0 = Date.now();
+          cm.op = { op: 'xo-' + kk.id + '-' + t0, pid: kk.id, date: E.date, slot: E.slot, f: JSON.parse(JSON.stringify(E.f)), now: t0, source: (E.text || '').trim() ? 'dictation' : 'manual' };
+          try { M.store.addPending(cm.op); } catch (x) { }                // переживает перезагрузку: модуль памяти повторит при запуске
+        }
+        var record = function () {
+          var cr; try { cr = M.store.recordExpress(cm.op); } catch (x) { cr = { ok: false, error: 'exception' }; }
+          if (cr && cr.ok) { cm.ids = cr.ids || []; cm.fail = false; try { M.store.dropPending(cm.op.op); } catch (x) { } } else cm.fail = true;
+          return !cm.fail;
+        };
+        if (useCm) record();
         closeSheet(); try { if (N().rerender) N().rerender(); } catch (x) { }
-        toast('✓ ' + esc(kk.label) + ': дневник ' + ddmm(E.date) + ' ' + esc(E.slot), 'Отменить', function () {
-          var k3 = getKid(kk.id), e3 = k3.days[E.date] || (k3.days[E.date] = {});
-          if (first) { if (prev) e3.note = prev; else delete e3.note; } else { e3.slotNote = e3.slotNote || {}; if (prev) e3.slotNote[E.slot] = prev; else delete e3.slotNote[E.slot]; }
+        var k0 = kk.id, d0 = E.date, s0 = E.slot;
+        var undo = function () {
+          var k3 = getKid(k0); k3.days = k3.days || {};
+          var before = JSON.stringify(k3.days[d0] === undefined ? null : k3.days[d0]), raw = null;
+          if (cm.ids.length) {                                           // 1) журнал: отмена новыми версиями, одной транзакцией
+            try { raw = M.store.raw(); } catch (x) { raw = null; }
+            var cx; try { cx = M.store.cancelIds(cm.ids, { now: cm.op.now + 1, op: cm.op.op }); } catch (x) { cx = { ok: false }; }
+            if (!cx || !cx.ok) { toast('⚠ Отмена не выполнена: клиническая память не изменилась, дневник не изменён.', 'Повторить отмену', undo, true); return; }
+          }
+          var e3 = k3.days[d0] || (k3.days[d0] = {});                    // 2) дневник
+          if (first) { if (prev) e3.note = prev; else delete e3.note; } else { e3.slotNote = e3.slotNote || {}; if (prev) e3.slotNote[s0] = prev; else delete e3.slotNote[s0]; }
           if (exPrev) e3.exams = JSON.parse(exPrev); else delete e3.exams;
-          N().save(k3); try { N().rerender(); } catch (x) { }
-        });
+          if (!saveOK(k3)) {                                             // дневник не сохранился → вернуть всё как было
+            var bo = JSON.parse(before); if (bo === null) delete k3.days[d0]; else k3.days[d0] = bo;
+            if (raw != null) { try { M.store.restoreRaw(raw); } catch (x) { } }
+            toast('⚠ Отмена не выполнена: дневник не сохранился. Клиническая память возвращена к прежнему состоянию.', 'Повторить отмену', undo, true); return;
+          }
+          if (cm.op) { try { M.store.dropPending(cm.op.op); } catch (x) { } }   // отменённая запись не должна «дозаписаться» после перезагрузки
+          try { N().rerender(); } catch (x) { }
+          toast('Отменено: ' + label + (cm.ids.length ? ' и события клинической памяти' : ''));
+        };
+        var done = function () { toast('✓ ' + label + (useCm ? ' · ✓ клиническая память' : ''), 'Отменить', undo); };
+        var failed = function () {
+          toast('✓ Дневник сохранён: ' + label + ' · ⚠ в клиническую память НЕ записано', 'Повторить запись в память', function () { if (record()) done(); else failed(); }, true);
+        };
+        if (cm.fail) failed(); else done();
       }
     });
   }
@@ -638,12 +689,12 @@
     try { navigator.clipboard.writeText(t); return; } catch (e) { }
     var a = document.createElement('textarea'); a.value = t; document.body.appendChild(a); a.select(); try { document.execCommand('copy'); } catch (e) { } a.remove();
   }
-  function toast(msg, undoLabel, undo) {
+  function toast(msg, undoLabel, undo, sticky) {
     var old = document.querySelector('.vundo.ex'); if (old) old.remove();
-    var t = document.createElement('div'); t.className = 'vundo ex';
+    var t = document.createElement('div'); t.className = 'vundo ex' + (sticky ? ' warn' : '');
     t.innerHTML = '<span>' + msg + '</span>' + (undo ? '<button type="button">' + undoLabel + '</button>' : '');
-    if (undo) t.querySelector('button').onclick = function () { undo(); t.remove(); };
-    document.body.appendChild(t); setTimeout(function () { t.remove(); }, 7000);
+    if (undo) t.querySelector('button').onclick = function () { t.remove(); undo(); };
+    document.body.appendChild(t); if (!sticky) setTimeout(function () { t.remove(); }, 7000);   // предупреждение об отказе не исчезает само
   }
 
   /* ================= ЧЕРНОВИКИ ИНТЕРВАЛОВ ================= */
@@ -800,5 +851,5 @@
   new MutationObserver(function () { clearTimeout(tick._t); tick._t = setTimeout(tick, 90); }).observe(document.body, { childList: true, subtree: true });
   window.addEventListener('hashchange', function () { setTimeout(tick, 160); });
   setTimeout(tick, 700);
-  window.__neoExpress = { drafts: draftList, openDrafts: openDrafts, confirmDraft: confirmDraft, shiftDate: shiftDate, open: open, parse: parse, build: build, cctx: cctx, ctext: ctext, state: function () { return E; }, events: eventPhrases, examOk: examOk, gate: gate, withExam: withExam, slotBounds: slotBounds, buildDay: function () { return buildDay(E); } };
+  window.__neoExpress = { dolS: dolS, drafts: draftList, openDrafts: openDrafts, confirmDraft: confirmDraft, shiftDate: shiftDate, open: open, parse: parse, build: build, cctx: cctx, ctext: ctext, state: function () { return E; }, events: eventPhrases, examOk: examOk, gate: gate, withExam: withExam, slotBounds: slotBounds, buildDay: function () { return buildDay(E); } };
 })();

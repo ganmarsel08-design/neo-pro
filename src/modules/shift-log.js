@@ -124,7 +124,7 @@
     var k = getKid(kid); if (!k) return null;
     var it = (k.log || []).find(function (x) { return x.id === id; }); if (!it) return null;
     var snap = JSON.parse(JSON.stringify(it));
-    var t = tx(k, function () { var ok = uninject(k, it); k.log = k.log.filter(function (x) { return x.id !== id; }); return ok; });
+    var t = tx(k, function () { var ok = uninject(k, it); k.log = k.log.filter(function (x) { return x.id !== id; }); (k.ldel = k.ldel || {})[id] = Math.max(Date.now(), (snap && (snap.rev || snap.ts)) || 0); return ok; });   // метка удаления — для синхронизации (ревизия, не клиническое время)
     return { it: snap, ok: t.r, saved: t.ok };
   }
   // правка — новая версия события: прежняя версия сохраняется в it.prev (кто, когда, что было), id не меняется
@@ -135,7 +135,7 @@
       var ok = uninject(k, it);
       (it.prev = it.prev || []).push({ date: it.date, hm: it.hm, type: it.type, text: it.text, ts: it.ts, at: Date.now() });
       it.v = (it.v || 1) + 1;
-      it.date = o.date; it.hm = o.hm; it.type = o.type; it.text = clean(o.text);
+      it.date = o.date; it.hm = o.hm; it.type = o.type; it.text = clean(o.text); it.rev = Date.now();   // ревизия изменения: для синхронизации, не клиническое время
       if (o.just && o.just.length) it.just = o.just; else delete it.just;
       inject(k, it); return ok;
     });
