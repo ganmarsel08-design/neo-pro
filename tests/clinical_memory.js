@@ -321,5 +321,32 @@ test('экспресс: событие попадает в черновик св
   assert.ok(d.source_event_ids.includes(r.ids[0]) && /ЧСС 150/.test(d.text), d.text);
 });
 
+test('экспресс: время осмотра врача = event_time, recorded_at = момент записи; прошлый интервал допустим', () => {
+  const r = M.fromExpress(M.emptyJournal(), { pid: A, date: '2026-11-29', slot: '08:30–12:00', exam: '10:05', f: XF, now: NOW_IN, source: 'manual' });
+  assert.ok(r.ok && r.ids.length === 2, JSON.stringify(r));
+  r.journal.events.forEach((e) => { assert.ok(M.validateEvent(e).ok); assert.strictEqual(e.event_time, '2026-11-29T10:05:00+05:00'); assert.strictEqual(e.recorded_at, '2026-11-29T13:10:00+05:00'); });
+  const r2 = M.fromExpress(r.journal, { pid: A, date: '2026-11-29', slot: '08:30–12:00', exam: '10:05', f: XF, now: NOW_IN });
+  assert.strictEqual(r2.journal.events.length, 2, 'повтор той же операции — без дублей');
+  const night = M.fromExpress(M.emptyJournal(), { pid: A, date: '2026-11-28', slot: '00:00–03:00', exam: '01:20', f: { hr: 150 }, now: NOW_IN });
+  assert.strictEqual(night.journal.events[0].event_time, '2026-11-29T01:20:00+05:00', 'ночной интервал смены 28.11 — календарно 29.11');
+});
+test('экспресс: время осмотра вне интервала, в будущем или некорректное — событий нет', () => {
+  const bad = [['08:30–12:00', '12:00'], ['08:30–12:00', '08:29'], ['12:00–15:00', '13:11'], ['15:00–18:00', '15:30'], ['12:00–15:00', '1:30'], ['12:00–15:00', '12:60'], ['12:00–15:00', '24:00'], ['весь день', '10:00']];
+  for (const [slot, exam] of bad) {
+    const j = M.emptyJournal(), r = M.fromExpress(j, { pid: A, date: '2026-11-29', slot, exam, f: XF, now: NOW_IN });
+    assert.ok(r.ok && r.ids.length === 0 && r.skipped === 'bad_exam' && r.journal === j, slot + ' ' + exam + ' ' + JSON.stringify(r));
+  }
+  const r = M.fromExpress(M.emptyJournal(), { pid: A, date: '2026-11-29', slot: '12:00–15:00', exam: '13:10', f: XF, now: NOW_IN });
+  assert.ok(r.ids.length === 2, 'осмотр ровно сейчас допустим');
+});
+
+test('экспресс: интервал дневника «21:00–24:00» совпадает с интервалом журнала «21:00–00:00»', () => {
+  const now = T('2026-11-29T22:15:00+05:00');
+  let r = M.fromExpress(M.emptyJournal(), { pid: A, date: '2026-11-29', slot: '21:00–24:00', f: { hr: 150 }, now });
+  assert.ok(r.ok && r.ids.length === 1, JSON.stringify(r));
+  r = M.fromExpress(M.emptyJournal(), { pid: A, date: '2026-11-29', slot: '21:00–24:00', exam: '21:40', f: { hr: 150 }, now });
+  assert.ok(r.ids.length === 1 && r.journal.events[0].event_time === '2026-11-29T21:40:00+05:00', JSON.stringify(r));
+});
+
 console.log((n - failed) + '/' + n + ' тестов клинической памяти прошли');
 process.exit(failed ? 1 : 0);
