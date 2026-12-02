@@ -277,7 +277,13 @@
     if (k.fluid.some(function (x) { return x.id === it.id; })) return { ok: true, it: it, dup: true };
     k.fluid.push(it);
     if (!saveOK(k)) { k.fluid = k.fluid.filter(function (x) { return x.id !== it.id; }); if (!k.fluid.length) delete k.fluid; return { ok: false, why: 'Не сохранено — память заполнена' }; }
-    return { ok: true, it: it };
+    return { ok: true, it: it, cm: cmFluid(k) };
+  }
+  // гидробаланс сохранён → отметки кормлений в клиническую память (эксперимент, под флагом). Отказ журнала не откатывает
+  // гидробаланс: он показывается, а синхронизация идемпотентно повторяется при следующем запуске приложения.
+  function cmFluid(k) {
+    var M = window.__neoMemory, st = M && M.store; if (!st || !st.syncFluid || !st.flagOn || !st.flagOn()) return 'off';
+    var r; try { r = st.syncFluid(k); } catch (e) { r = null; } return r && r.ok ? 'ok' : 'failed';
   }
   // «удаление» — только версионная отмена с причиной; история остаётся
   function fluidVoid(kid, id, reason) {
@@ -286,7 +292,7 @@
     if (x.void) return { ok: true, dup: true };
     if (!reason || !String(reason).trim()) return { ok: false, why: 'Укажите причину отмены или исправления' };
     x.void = { at: Date.now(), reason: String(reason).trim(), by: 'express' };
-    if (saveOK(k)) return { ok: true };
+    if (saveOK(k)) return { ok: true, cm: cmFluid(k) };
     delete x.void; return { ok: false, why: 'Не сохранено — память заполнена' };
   }
   // записанный дневник хранит отпечаток источников гидробаланса; если события потом менялись — запись устарела
@@ -539,7 +545,9 @@
         if (b.dataset.fldel) r0 = fluidVoid(E.kid, b.dataset.fldel, box.querySelector('#flWhy').value);
         else { var kd0 = box.querySelector('#flKind').value, v0 = box.querySelector('#flMl').value; r0 = fluidAdd(E.kid, { kind: kd0, date: E.date, hm: box.querySelector('#flHm').value, ml: v0, g: v0, st: box.querySelector('#flSt').value, purpose: box.querySelector('#flPu').value }); }
         if (!r0.ok) { fe.textContent = r0.why; fe.hidden = false; return; }
-        box.querySelector('#exFluid').outerHTML = fluidSec(); return;
+        box.querySelector('#exFluid').outerHTML = fluidSec();
+        if (r0.cm === 'failed') { var fe2 = box.querySelector('#flErr'); fe2.textContent = '✓ Гидробаланс сохранён · ⚠ в клиническую память НЕ записано — повтор при следующем запуске'; fe2.hidden = false; }
+        return;
       }
       if (b.dataset.dyn) { E.dyn = E.dyn === b.dataset.dyn ? '' : b.dataset.dyn; box.querySelectorAll('[data-dyn]').forEach(function (x) { if (x.dataset.dyn === E.dyn) x.setAttribute('aria-pressed', 'true'); else x.removeAttribute('aria-pressed'); }); return; }
       if (b.id === 'exAddBtn') { var pk = box.querySelector('#exPick'); pk.hidden = !pk.hidden; return; }

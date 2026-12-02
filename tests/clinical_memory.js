@@ -328,7 +328,7 @@ test('stateText: последнее известное — только подт
   assert.strictEqual(t.support.text, 'CPAP, PEEP 6 см вод.ст.'); assert.strictEqual(t.support.at, '2026-11-29T13:10:00+05:00');
   assert.strictEqual(t.feeding.text, '4 мл каждые 3 ч');
   assert.ok(t.vitals.mixed && t.vitals.at === '2026-11-29T13:10:00+05:00' && /ЧСС 150/.test(t.vitals.text) && /SpO2 93/.test(t.vitals.text), JSON.stringify(t.vitals));
-  assert.deepStrictEqual(M.stateText(M.stateAt(M.emptyJournal(), A, NOW_IN)), { support: null, feeding: null, vitals: null });
+  assert.deepStrictEqual(M.stateText(M.stateAt(M.emptyJournal(), A, NOW_IN)), { support: null, feeding: null, vitals: null, given: null });
 });
 test('экспресс: время осмотра врача = event_time, recorded_at = момент записи; прошлый интервал допустим', () => {
   const r = M.fromExpress(M.emptyJournal(), { pid: A, date: '2026-11-29', slot: '08:30–12:00', exam: '10:05', f: XF, now: NOW_IN, source: 'manual' });
@@ -355,6 +355,38 @@ test('экспресс: интервал дневника «21:00–24:00» со
   assert.ok(r.ok && r.ids.length === 1, JSON.stringify(r));
   r = M.fromExpress(M.emptyJournal(), { pid: A, date: '2026-11-29', slot: '21:00–24:00', exam: '21:40', f: { hr: 150 }, now });
   assert.ok(r.ids.length === 1 && r.journal.events[0].event_time === '2026-11-29T21:40:00+05:00', JSON.stringify(r));
+});
+
+test('гидробаланс → feeding_given: только «введено»/«частично» с объёмом, время отметки, идемпотентно', () => {
+  const kid = { id: A, fluid: [
+    { id: 'f1', kind: 'feed', date: '2026-11-29', hm: '12:00', st: 'given', ml: 4, ts: NOW_IN },
+    { id: 'f2', kind: 'feed', date: '2026-11-29', hm: '12:30', st: 'partial', ml: 2.5, ts: NOW_IN },
+    { id: 'f3', kind: 'feed', date: '2026-11-29', hm: '13:00', st: 'skipped', ts: NOW_IN },
+    { id: 'f4', kind: 'feed', date: '2026-11-29', hm: '13:05', st: 'given', ml: 0, ts: NOW_IN },
+    { id: 'f5', kind: 'iv', date: '2026-11-29', hm: '12:00', st: 'given', ml: 10, ts: NOW_IN },
+    { id: 'f6', kind: 'wt', date: '2026-11-29', hm: '09:00', g: 900, purpose: 'morning', ts: NOW_IN },
+    { id: 'f7', kind: 'feed', date: '2026-11-30', hm: '02:00', st: 'given', ml: 3, ts: NOW_IN } ] };
+  const r = M.fromFluid(M.emptyJournal(), kid, { now: NOW_IN });
+  assert.ok(r.ok && r.report.added === 3 && r.report.skipped === 2, JSON.stringify(r.report));
+  const ev = r.journal.events;
+  ev.forEach((e) => { assert.ok(M.validateEvent(e).ok); assert.strictEqual(e.type, 'feeding_given'); assert.strictEqual(e.status, 'confirmed'); });
+  assert.deepStrictEqual(ev.map((e) => e.event_time), ['2026-11-29T12:00:00+05:00', '2026-11-29T12:30:00+05:00', '2026-11-30T02:00:00+05:00']);
+  assert.deepStrictEqual(ev[1].data, { volume: { value: 2.5, unit: 'мл' }, partial: true });
+  assert.strictEqual(M.fromFluid(r.journal, kid, { now: NOW_IN }).journal.events.length, 3, 'повтор без дублей');
+  kid.fluid[0].void = { at: NOW_IN + 60000, reason: 'ошибка' };
+  const r2 = M.fromFluid(r.journal, kid, { now: NOW_IN });
+  assert.ok(r2.ok && r2.report.cancelled === 1 && r2.journal.events.length === 4);
+  assert.ok(!M.effective(r2.journal, A).events.some((e) => e.event_id === 'fl:' + A + ':f1'), 'отменённая отметка не действует');
+  assert.strictEqual(M.fromFluid(r2.journal, kid, { now: NOW_IN }).journal.events.length, 4, 'повтор отмены без дублей');
+  const t = M.stateText(M.stateAt(r2.journal, A, T('2026-11-30T08:00:00+05:00')));
+  assert.strictEqual(t.given.text, '3 мл'); assert.strictEqual(t.given.at, '2026-11-30T02:00:00+05:00');
+  assert.strictEqual(M.fromFluid(M.emptyJournal(), { id: 'Кувез 2', fluid: kid.fluid }).error, 'bad_patient');
+});
+test('контракт: partial — только true и только у факта кормления', () => {
+  const b = { event_id: 'x1', patient_id: A, event_time: '2026-11-29T12:00:00+05:00', recorded_at: null, source: 'manual', author: null, status: 'confirmed', supersedes: null, revision: 1 };
+  assert.ok(!M.validateEvent(Object.assign({}, b, { type: 'feeding_plan', data: { volume: { value: 4, unit: 'мл' }, partial: true } })).ok);
+  assert.ok(!M.validateEvent(Object.assign({}, b, { type: 'feeding_given', data: { volume: { value: 4, unit: 'мл' }, partial: false } })).ok);
+  assert.ok(M.validateEvent(Object.assign({}, b, { type: 'feeding_given', data: { volume: { value: 4, unit: 'мл' }, partial: true } })).ok);
 });
 
 console.log((n - failed) + '/' + n + ' тестов клинической памяти прошли');

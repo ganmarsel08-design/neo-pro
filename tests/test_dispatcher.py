@@ -37,7 +37,7 @@ async def test_scan_21_kids_tasks_per_patient(browser, base):
     assert [s['slot'] for s in cur] == ['15:00–18:00'], 'текущий интервал — не пропуск'
     assert all(s['st'] == 'future' for s in by['a3']['slots'][3:])
     # прошли 08:30–12:00 и 12:00–15:00: a2 — 1 пропуск + 1 черновик, a3 — 2, ещё 18 детей — по 2
-    assert S['totals'] == {'kids': 21, 'confirm': 1, 'missing': 1 + 2 + 18 * 2, 'clean': 1}, S['totals']
+    assert S['totals'] == {'kids': 21, 'confirm': 1, 'missing': 1 + 2 + 18 * 2, 'feed': 0, 'clean': 1}, S['totals']
     assert by['a3']['dol'] == {'dam': 5, 'act': 6}, by['a3']['dol']
     assert not errs, errs
 
@@ -79,7 +79,7 @@ async def test_memory_last_known_with_event_time(browser, base):
     assert m['feeding']['text'] == '4 мл каждые 3 ч, зонд', m
     assert 'ЧСС 156' in m['vitals']['text'] and m['vitals']['mixed'] is False, m
     other = [r for r in S['rows'] if r['id'] == 'a2'][0]['mem']
-    assert other == {'support': None, 'feeding': None, 'vitals': None}, 'события одного ребёнка не видны у другого'
+    assert other == {'support': None, 'feeding': None, 'vitals': None, 'given': None, 'every_h': None, 'plan_at': None}, 'события одного ребёнка не видны у другого'
     txt = await page.evaluate("()=>window.__neoDispatch.handover(window.__neoDispatch.scan(window.__neo.kids()))")
     assert 'Поддержка (последнее известное, 26.11 15:50): CPAP' in txt and 'Кормление назначено (26.11 15:50): 4 мл каждые 3 ч, зонд' in txt
     assert not errs, errs

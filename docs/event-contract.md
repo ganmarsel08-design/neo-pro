@@ -38,7 +38,7 @@
 | `vitals` | `vitals`: `hr` (/мин), `rr` (/мин), `spo2` (%), `temp` (°C) |
 | `support_change` | `mode` (строка), необяз. `params`: `fio2` (%), `peep`/`pip` (см вод.ст.), `rate` (/мин), `flow` (л/мин) |
 | `feeding_plan` | `volume` (мл), необяз. `every_h` (ч), `route`, `formula` |
-| `feeding_given` | `volume` (мл), необяз. `route`, `formula`; `every_h` запрещён (это поле плана) |
+| `feeding_given` | `volume` (мл), необяз. `route`, `formula`, `partial` (только `true`: введено частично / прервано); `every_h` запрещён (это поле плана). Источник в приложении — отметки «введено»/«частично» гидробаланса (`fl:<пациент>:<id отметки>`) |
 | `intervention`, `lab`, `note` | `text` (строка, дословно) |
 
 ## Правила журнала
