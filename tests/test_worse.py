@@ -85,3 +85,36 @@ async def test_last_type_not_remembered_as_worse(browser, base):
     await page.click('#slOpen'); await page.wait_for_selector('#slText')
     assert await page.locator('.sl-types [data-type="wors"][aria-pressed="true"]').count() == 0, 'обычное «＋ Событие» не открывается как ухудшение'
     assert not errs, errs
+
+
+# --- диспетчер: после ухудшения нет более поздних записей ---
+
+async def rc(page, pid='w1'):
+    S = await page.evaluate("()=>window.__neoDispatch.scan(window.__neo.kids())")
+    r = [x for x in S['rows'] if x['id'] == pid][0]
+    return [t['text'] for t in r['tasks'] if t['kind'] == 'recheck'], S
+
+
+async def test_recheck_task_until_later_record(browser, base):
+    page, errs, _ = await open_app(browser, base, KIDS)              # сейчас 16:00
+    t, S = await rc(page); assert t == [] and S['totals']['recheck'] == 0, 'без ухудшения задачи нет'
+    await open_worse(page); await page.fill('#slText', 'Апноэ'); await page.click('#slSave'); await page.wait_for_timeout(300)
+    t, S = await rc(page)
+    assert t == ['после ухудшения в 15:20 более поздних записей по ребёнку нет (повторная оценка не отмечена)'], t
+    assert S['totals']['recheck'] == 1 and (await rc(page, 'w2'))[0] == [], 'похожая фамилия — не у неё'
+    txt = await page.evaluate("()=>window.__neoDispatch.handover(window.__neoDispatch.scan(window.__neo.kids()))")
+    assert 'после ухудшения в 15:20 более поздних записей по ребёнку нет' in txt
+    await page.click('#slOpen'); await page.wait_for_selector('#slText')
+    await page.click('.sl-kids [data-kid="w1"]'); await page.fill('#slTime', '15:40'); await page.fill('#slText', 'Состояние стабильнее')
+    await page.click('#slSave'); await page.wait_for_timeout(300)
+    t, S = await rc(page); assert t == [] and S['totals']['recheck'] == 0, t
+    assert not errs, errs
+
+
+async def test_recheck_night_shift(browser, base):
+    page, errs, _ = await open_app(browser, base, KIDS, now=(2026, 11, 27, 0, 40))
+    await page.wait_for_selector('#slWorse'); await page.click('#slWorse'); await page.wait_for_selector('#slText')
+    await page.click('.sl-kids [data-kid="w1"]'); await page.click('.sl-dates [data-date="2026-11-26"]')
+    await page.fill('#slTime', '23:50'); await page.fill('#slText', 'Апноэ'); await page.click('#slSave'); await page.wait_for_timeout(300)
+    t, _ = await rc(page); assert t == ['после ухудшения в 23:50 более поздних записей по ребёнку нет (повторная оценка не отмечена)'], t
+    assert not errs, errs
