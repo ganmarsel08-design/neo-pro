@@ -2630,6 +2630,27 @@ window.__neoSaveErr = function (err, key) {
     return { kind: 'feed', slot: null, text: 'кормление по назначению (каждые ' + String(mem.every_h).replace('.', ',') + ' ч): после отметки в ' + m.hm + ' следующее не отмечено (ожидалось ≈' + hm + ')' };
   }
 
+  /* Ухудшение: после последней карточки «⚠ Ухудшение» текущей смены задача «после ухудшения более поздних записей нет»,
+     пока по ребёнку не появится любая более поздняя запись: журнал смены или (при включённой памяти) осмотр/показатели.
+     Это только факт отсутствия записи: ни срок повторной оценки, ни её содержание не определяются; запись другого типа
+     (например, «Назначил») осмотром не считается и в тексте задачи так не называется. Записи позже «сейчас» игнорируются. */
+  function logMs(x) { return new Date(x.date + 'T' + x.hm + ':00').getTime(); }
+  function recheckTask(k, shift, now) {
+    var L = ((k && k.log) || []).filter(function (x) { return x && x.date && /^\d{2}:\d{2}$/.test(x.hm || '') && !isNaN(logMs(x)) && logMs(x) <= now; });   // записи «из будущего» (сдвиг часов, импорт) не учитываются вовсе
+    var w = L.filter(function (x) { return x.type === 'wors' && shiftOf(logMs(x)) === shift; });
+    if (!w.length) return null;
+    w.sort(function (a, b) { return logMs(a) - logMs(b); }); var last = w[w.length - 1], t0 = logMs(last);
+    if (L.some(function (x) { return x !== last && logMs(x) > t0; })) return null;
+    try {
+      var M = window.__neoMemory;
+      if (M && M.store && M.store.flagOn && M.store.flagOn() && M.effective) {
+        var ev = M.effective(M.store.load(), k.id).events || [];
+        if (ev.some(function (e) { return (e.type === 'exam' || e.type === 'vitals') && Date.parse(e.event_time) > t0 && Date.parse(e.event_time) <= now; })) return null;
+      }
+    } catch (e) { }
+    return { kind: 'recheck', slot: null, text: 'после ухудшения в ' + last.hm + ' более поздних записей по ребёнку нет' };
+  }
+
   /* scan: { shift, now, current, rows: [{ id, label, dol, slots, tasks, mem }], totals } */
   function scan(kids, o) {
     o = o || {};
@@ -2637,10 +2658,11 @@ window.__neoSaveErr = function (err, key) {
     var rows = (kids || []).filter(function (k) { return k && !k.out; }).map(function (k) {
       var slots = kidSlots(k, shift, now), mem = o.mem === false ? null : memOf(k, now), tasks = tasksOf(slots);
       var ft = shift === cur ? feedTask(k, mem, now) : null; if (ft) tasks.push(ft);
+      var rc = shift === cur ? recheckTask(k, shift, now) : null; if (rc) tasks.push(rc);
       var fu = shift === cur && !!(mem && mem.every_h && mem.plan_at) && !lastFeedMark(k, Date.parse(mem.plan_at));
       return { id: k.id, label: k.label || '', dol: dolOf(k, shift), slots: slots, tasks: tasks, mem: mem, feedUnknown: fu };
     });
-    var totals = { kids: rows.length, confirm: 0, missing: 0, feed: 0, clean: 0 };
+    var totals = { kids: rows.length, confirm: 0, missing: 0, feed: 0, recheck: 0, clean: 0 };
     rows.forEach(function (r) { r.tasks.forEach(function (t) { totals[t.kind]++; }); if (!r.tasks.length) totals.clean++; });
     return { shift: shift, now: now, current: shift === cur, rows: rows, totals: totals };
   }
@@ -2695,7 +2717,7 @@ window.__neoSaveErr = function (err, key) {
     J.className = 'pro-page';
     J.innerHTML = '<a class="back" href="#kids">Дети</a><h1>Диспетчер смены</h1>' +
       '<div class="card"><div class="chips">' + [[cur, 'Текущая смена'], [addDays(cur, -1), 'Прошлая']].map(function (d) { return '<button type="button" data-shift="' + d[0] + '"' + (UI.shift === d[0] ? ' aria-pressed="true"' : '') + '>' + d[1] + ' · ' + ddmm(d[0]) + ' 08:30</button>'; }).join('') + '</div>' +
-      '<p class="meta" id="dpTot">Детей: ' + S.totals.kids + ' · черновиков к подтверждению: ' + S.totals.confirm + ' · пропущенных интервалов: ' + S.totals.missing + (S.totals.feed ? ' · кормлений не отмечено: ' + S.totals.feed : '') + ' · всё оформлено: ' + S.totals.clean + '</p>' +
+      '<p class="meta" id="dpTot">Детей: ' + S.totals.kids + ' · черновиков к подтверждению: ' + S.totals.confirm + ' · пропущенных интервалов: ' + S.totals.missing + (S.totals.feed ? ' · кормлений не отмечено: ' + S.totals.feed : '') + (S.totals.recheck ? ' · после ухудшения нет записей: ' + S.totals.recheck : '') + ' · всё оформлено: ' + S.totals.clean + '</p>' +
       '<div class="chips"><button type="button" id="dpOnly"' + (UI.only ? ' aria-pressed="true"' : '') + '>Только с задачами</button></div>' +
       '<p class="meta">Показано только записанное в приложении. Диспетчер ничего не назначает; «последнее известное» — не осмотр.</p>' +
       '<div class="actions"><button type="button" class="btn pro-btn" id="dpCopy">Копировать передачу дежурства</button></div></div>' +
@@ -2731,7 +2753,7 @@ window.__neoSaveErr = function (err, key) {
   var st = document.createElement('style');
   st.textContent = '.dp-h{display:flex;justify-content:space-between;align-items:baseline;gap:10px}.dp-h b{font-size:1.05em}.dp-row{display:grid;grid-template-columns:repeat(8,1fr);gap:3px;margin:8px 0}' +
     '.dp-c{font-size:11px;text-align:center;padding:4px 0;border-radius:6px;line-height:1.3;background:var(--line,#eee)}.dp-c.ok{background:#e3f4e8;color:#1e7a3c}.dp-c.bad{background:var(--warn-bg,#fff3e0);color:var(--warn,#a35a00);font-weight:700}.dp-c.cu{outline:2px solid var(--accent,#2b6cb0)}.dp-c.fu{opacity:.45}' +
-    '.dp-t{margin:4px 0;padding-left:18px}.dp-t li{font-size:13.5px;margin:2px 0}.dp-t li.missing,.dp-t li.feed{color:var(--warn,#a35a00)}.dp-done{opacity:.9;border-left:4px solid var(--green-ink,#2a9d63)}.dp-m{margin-top:6px}';
+    '.dp-t{margin:4px 0;padding-left:18px}.dp-t li{font-size:13.5px;margin:2px 0}.dp-t li.missing,.dp-t li.feed,.dp-t li.recheck{color:var(--warn,#a35a00)}.dp-done{opacity:.9;border-left:4px solid var(--green-ink,#2a9d63)}.dp-m{margin-top:6px}';
   document.head.appendChild(st);
   new MutationObserver(function () { clearTimeout(link._t); link._t = setTimeout(link, 90); }).observe(document.body, { childList: true, subtree: true });
   window.addEventListener('hashchange', function () { setTimeout(link, 170); });

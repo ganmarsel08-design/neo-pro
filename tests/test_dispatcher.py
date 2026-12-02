@@ -37,7 +37,7 @@ async def test_scan_21_kids_tasks_per_patient(browser, base):
     assert [s['slot'] for s in cur] == ['15:00–18:00'], 'текущий интервал — не пропуск'
     assert all(s['st'] == 'future' for s in by['a3']['slots'][3:])
     # прошли 08:30–12:00 и 12:00–15:00: a2 — 1 пропуск + 1 черновик, a3 — 2, ещё 18 детей — по 2
-    assert S['totals'] == {'kids': 21, 'confirm': 1, 'missing': 1 + 2 + 18 * 2, 'feed': 0, 'clean': 1}, S['totals']
+    assert S['totals'] == {'kids': 21, 'confirm': 1, 'missing': 1 + 2 + 18 * 2, 'feed': 0, 'recheck': 0, 'clean': 1}, S['totals']
     assert by['a3']['dol'] == {'dam': 5, 'act': 6}, by['a3']['dol']
     assert not errs, errs
 
