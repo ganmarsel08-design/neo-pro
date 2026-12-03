@@ -3120,6 +3120,67 @@ window.__neoSaveErr = function (err, key) {
   window.__neoHints = { analyze: analyze, openItems: openItems, list: list, card: card, bind: bind, justText: justText, unjustified: unjustified, refresh: function () { var o = document.getElementById('phCard'); if (o) o.remove(); kidCard(); }, data: D };
 })();
 </script>
+<script id="registry">/* Реестр знаний — КАРКАС. Клинического содержания здесь нет и быть не должно до решения врача.
+   Что есть: версия базы правил (из proto-hints), статус каждого правила и проверка «утверждено ли».
+   Правило считается утверждённым только при записи об утверждении в APPROVALS: автор, дата и версия базы,
+   совпадающая с текущей. APPROVALS пуст: утверждённых правил нет, все правила — кандидаты (advisory-only).
+   Ни кандидат, ни утверждённое правило запись не блокирует: blocking всегда false (решение о блокировке — за врачом,
+   в код оно не закладывается). Исходные 29 клинических протоколов и пороги не затрагиваются. */
+(function () {
+  var APPROVALS = {};   // { 'RDS-002': { author: 'ФИО врача', date: 'YYYY-MM-DD', v: 'rules-0.3' } } — заполняется только по решению врача
+  var D = function () { return (window.__neoHints && window.__neoHints.data) || null; };
+
+  function version() { var d = D(); return d ? { rules: d.v || null, revised: d.revised || null, status: d.status || null } : null; }
+  function ids() { var d = D(); return d && d.R ? Object.keys(d.R) : []; }
+  function approval(id) {
+    var a = APPROVALS[id], v = version();
+    if (!a || !a.author || !/^\d{4}-\d{2}-\d{2}$/.test(a.date || '') || !v || a.v !== v.rules) return null;
+    return { author: a.author, date: a.date, v: a.v };
+  }
+  function status(id) { return ids().indexOf(id) < 0 ? 'unknown' : (approval(id) ? 'approved' : 'candidate'); }
+  function summary() {
+    var n = { candidate: 0, approved: 0 }; ids().forEach(function (id) { n[status(id)]++; });
+    var v = version(); return { version: v && v.rules, total: ids().length, candidate: n.candidate, approved: n.approved };
+  }
+  window.__neoRegistry = {
+    version: version, ids: ids, status: status, approval: approval, summary: summary,
+    blocking: function () { return false; },       // всегда: подсказка не запрещает запись
+    // метка версии базы правил для записей (только чтение; в хранилище дневника пока не пишется)
+    stamp: function () { var v = version(); return v ? { rv: v.rules } : null; }
+  };
+})();
+</script>
+<script id="modes">/* Режимы карточки: «Экспресс» / «Экспертный» — КАРКАС. Типовая тактика (готовые карточки действий) — клиническое
+   содержание, оно появляется только по решению врача: пока TACTICS пуст, в экспресс-режиме показывается пометка
+   «не утверждено врачом», ни одна тактика не предлагается и не активируется. Карточка показывается лишь при записи
+   об утверждении (автор + дата). Режим хранится на этом телефоне (localStorage) и ничего не меняет в записях. */
+(function () {
+  var KEY = 'neo.mode', TACTICS = { status: 'не утверждено врачом', cards: [] };   // card: { id, title, steps:[…], approval:{author,date} }
+  var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+  function get() { try { return localStorage.getItem(KEY) === 'express' ? 'express' : 'expert'; } catch (e) { return 'expert'; } }
+  function set(m) { try { localStorage.setItem(KEY, m === 'express' ? 'express' : 'expert'); } catch (e) { } return get(); }
+  function cards() {
+    return TACTICS.cards.filter(function (c) { return c && c.id && c.title && c.approval && c.approval.author && /^\d{4}-\d{2}-\d{2}$/.test(c.approval.date || ''); });
+  }
+  function note() { return cards().length ? '' : 'Типовая тактика: ' + TACTICS.status + ' (готовых карточек нет)'; }
+  window.__neoModes = { get: get, set: set, cards: cards, note: note, status: function () { return TACTICS.status; } };
+
+  function bar() {
+    if (location.hash !== '#kids' && location.hash !== '') return;
+    var host = document.getElementById('rdLink'); if (!host) return;
+    var old = document.getElementById('mdBar'), m = get(), nt = m === 'express' ? note() : '';
+    var html = '<div class="chips" role="group" aria-label="Режим карточки"><button type="button" data-md="express"' + (m === 'express' ? ' aria-pressed="true"' : '') + '>⚡ Экспресс</button><button type="button" data-md="expert"' + (m === 'expert' ? ' aria-pressed="true"' : '') + '>Экспертный</button></div>' + (nt ? '<p class="meta" id="mdNote">' + esc(nt) + '</p>' : '');
+    if (old && old.dataset.sig === m + '|' + nt) return;
+    if (old) old.remove();
+    var d = document.createElement('div'); d.id = 'mdBar'; d.dataset.sig = m + '|' + nt; d.innerHTML = html;
+    d.addEventListener('click', function (e) { var b = e.target.closest('[data-md]'); if (b) { set(b.dataset.md); bar(); } });
+    host.parentNode.insertBefore(d, host.nextSibling);
+  }
+  new MutationObserver(function () { clearTimeout(bar._t); bar._t = setTimeout(bar, 110); }).observe(document.body, { childList: true, subtree: true });
+  window.addEventListener('hashchange', function () { setTimeout(bar, 190); });
+  setTimeout(bar, 700);
+})();
+</script>
 <script id="shift-log">/* Журнал смены: быстрая запись событий по детям в течение смены (поступил, назначил, отменил, процедура,
    исследование, анализ…). Время ставится само. Каждое событие сразу попадает в «Что было в это время»
    нужного интервала дневника (08:30–12:00, 12:00–15:00 …), поэтому вечером ничего не нужно вспоминать.

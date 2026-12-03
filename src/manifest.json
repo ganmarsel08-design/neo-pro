@@ -111,6 +111,26 @@
   "text": "\n"
  },
  {
+  "file": "src/modules/registry.js",
+  "type": "script",
+  "attrs": "id=\"registry\"",
+  "minify": false
+ },
+ {
+  "type": "text",
+  "text": "\n"
+ },
+ {
+  "file": "src/modules/modes.js",
+  "type": "script",
+  "attrs": "id=\"modes\"",
+  "minify": false
+ },
+ {
+  "type": "text",
+  "text": "\n"
+ },
+ {
   "file": "src/modules/shift-log.js",
   "type": "script",
   "attrs": "id=\"shift-log\"",
