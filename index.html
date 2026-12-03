@@ -2774,33 +2774,34 @@ window.__neoSaveErr = function (err, key) {
 (function () {
   var KEY = 'neo.metrics.v1', CAP = 300, MAX_MS = 30 * 60000;
   var SHEETS = { exsh: 'express', slsh: 'shiftlog' };
-  var SAVE = { exSave: 1, exSaveEv: 1, slSave: 1, slSaveMore: 1 };
   var cur = null;
 
   function load() { try { var j = JSON.parse(localStorage.getItem(KEY) || 'null'); if (j && j.v === 1 && Array.isArray(j.runs)) return j; } catch (e) { } return { v: 1, runs: [] }; }
   function store(j) { try { localStorage.setItem(KEY, JSON.stringify(j)); return true; } catch (e) { return false; } }
   function push(r) { var j = load(); j.runs.push(r); if (j.runs.length > CAP) j.runs = j.runs.slice(-CAP); store(j); }
 
-  function start(kind) { cur = { k: kind, t0: Date.now(), taps: 0, chars: 0, saved: false }; }
-  function finish() {
-    var c = cur; cur = null; if (!c) return;
-    var ms = Date.now() - c.t0;
-    if (!c.saved || ms > MAX_MS || ms < 0) return;      // закрыто без записи или оставлено открытым — не замер
-    push({ k: c.k, ms: ms, taps: c.taps, chars: c.chars, at: c.t0 });
+  function start(kind) { cur = { k: kind, t0: Date.now(), taps: 0, chars: 0 }; }
+  // Замер фиксирует САМО приложение после успешного сохранения (saved()), а не нажатие кнопки: пустой текст, нет ребёнка,
+  // отказ памяти, «закрыл без записи» замером не становятся. Каждая успешная запись — отдельный замер; после неё
+  // («Записать и ещё») счёт начинается заново.
+  function saved() {
+    var c = cur; if (!c) return;
+    var now = Date.now(), ms = now - c.t0;
+    if (ms >= 0 && ms <= MAX_MS) push({ k: c.k, ms: ms, taps: c.taps, chars: c.chars, at: c.t0 });
+    c.t0 = now; c.taps = 0; c.chars = 0;
   }
+  function finish() { if (cur && cur.timer) clearTimeout(cur.timer); cur = null; }
 
   function init() {
     if (!document.body) return;
     document.addEventListener('click', function (e) {
       if (!cur) return;
       cur.taps++;
-      var b = e.target && e.target.closest ? e.target.closest('button') : null;
-      if (b && SAVE[b.id]) cur.saved = true;
     }, true);
     document.addEventListener('input', function (e) {
       if (!cur) return;
-      var d = e.data; if (typeof d === 'string') cur.chars += d.length;
-      else if (e.inputType === 'insertFromPaste' || e.inputType === 'insertFromDrop') cur.chars += 0;   // вставка не набор
+      if (/^insertFrom/.test(e.inputType || '')) return;                 // вставка/перетаскивание — не набор (проверяем тип раньше data)
+      if (typeof e.data === 'string') cur.chars += e.data.length;
     }, true);
     new MutationObserver(function (ms) {
       ms.forEach(function (m) {
@@ -2833,7 +2834,7 @@ window.__neoSaveErr = function (err, key) {
   }
   function clear() { try { localStorage.removeItem(KEY); } catch (e) { } return true; }
 
-  window.__neoMetrics = { runs: function () { return load().runs; }, summary: sum, text: text, clear: clear };
+  window.__neoMetrics = { runs: function () { return load().runs; }, summary: sum, text: text, clear: clear, saved: saved };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 })();
 </script>
@@ -3503,6 +3504,7 @@ window.__neoSaveErr = function (err, key) {
       var it = addEvent(S.kid, o); if (!it) return bad('Не удалось сохранить: ребёнок не найден.');
       lsSet('kid', S.kid); if (S.type !== 'wors') lsSet('type', S.type); refresh();
       if (it.unsaved) { toast('⚠ ' + esc(nm) + ': НЕ сохранено на телефоне — память заполнена.'); return; }
+      try { if (window.__neoMetrics) window.__neoMetrics.saved(); } catch (e) { }   // замер — только по успешной записи
       if (more) { S.text = ''; S.steps = []; S.hm = nowHM(); S.date = today(); renderAdd(); toast('✓ ' + esc(nm) + ': записано в ' + it.hm); return; }
       var kidId = S.kid;
       closeSheet();
@@ -4362,6 +4364,8 @@ window.__neoSaveErr = function (err, key) {
 
   /* ================= ОКНО ================= */
   var E = null;
+  // локальный счётчик ввода: замер фиксируется только по успешному сохранению (после проверки записи), не по нажатию
+  function mtSaved() { try { if (window.__neoMetrics) window.__neoMetrics.saved(); } catch (e) { } }
   function closeSheet() { var s = document.getElementById('exsh'); if (s) s.remove(); if (!document.getElementById('vsh') && !document.getElementById('slsh') && !document.getElementById('ash')) document.body.classList.remove('vopen'); }
   function sheet(html) {
     var s = document.getElementById('exsh');
@@ -4664,7 +4668,7 @@ window.__neoSaveErr = function (err, key) {
         var valV = prevV ? prevV.replace(/\s+$/, '') + '\n\n' + evTxt : evTxt;
         if (fV) ee0.note = valV; else { ee0.slotNote = ee0.slotNote || {}; ee0.slotNote[mainSlot] = valV; }
         if (!saveOK(kv)) { if (hadV) dv[E.date] = JSON.parse(snapV); else delete dv[E.date]; b.textContent = '⚠ Не сохранено — память заполнена'; return; }
-        closeSheet(); try { if (N().rerender) N().rerender(); } catch (x) { }
+        mtSaved(); closeSheet(); try { if (N().rerender) N().rerender(); } catch (x) { }
         toast('✓ ' + esc(kv.label) + ': события и план — без осмотра, ' + esc(mainSlot)); return;
       }
       if (parts) {
@@ -4692,7 +4696,7 @@ window.__neoSaveErr = function (err, key) {
             var o5 = JSON.parse(snap); if (o5.note != null) ed.note = o5.note; else delete ed.note; if (o5.slotNote) ed.slotNote = o5.slotNote; else delete ed.slotNote; if (o5.drafts) ed.drafts = o5.drafts; else delete ed.drafts; if (o5.hsrc) ed.hsrc = o5.hsrc; else delete ed.hsrc; if (o5.exams) ed.exams = o5.exams; else delete ed.exams;
             if (!Object.keys(ed).length) delete kd.days[E.date];
             b.textContent = '⚠ Не сохранено — память заполнена. Текст на экране сохранён; освободите память и нажмите снова'; return;
-          } lsSet('kid', kd.id); closeSheet(); try { if (N().rerender) N().rerender(); } catch (x) { }
+          } lsSet('kid', kd.id); mtSaved(); closeSheet(); try { if (N().rerender) N().rerender(); } catch (x) { }
           toast('✓ ' + esc(kd.label) + ': в дневник — ' + nw + ' интерв.' + (nd ? ', черновиков ' + nd + ' — подтвердите после осмотра' : ''), 'Отменить', function () {
             var k4 = getKid(kd.id), o4 = JSON.parse(snap), e4 = k4.days[E.date] || (k4.days[E.date] = {});
             if (o4.note) e4.note = o4.note; else delete e4.note; if (o4.slotNote) e4.slotNote = o4.slotNote; else delete e4.slotNote; if (o4.drafts) e4.drafts = o4.drafts; else delete e4.drafts; if (o4.hsrc) e4.hsrc = o4.hsrc; else delete e4.hsrc; if (o4.exams) e4.exams = o4.exams; else delete e4.exams;
@@ -4710,7 +4714,7 @@ window.__neoSaveErr = function (err, key) {
         var bq = out.replace(/^.*\n/, '').replace(/^\n/, '').trim(); if (!bq) return;
         eq.drafts = eq.drafts || {}; eq.drafts[E.slot] = { text: bq, same: null, at: Date.now(), src: 'express', f: cmVals(E.f), fsrc: (E.text || '').trim() ? 'dictation' : 'manual' };
         if (!saveOK(kq)) { if (hadQ) kq.days[E.date] = JSON.parse(snapQ); else delete kq.days[E.date]; b.textContent = '⚠ Не сохранено — память заполнена. Текст на экране сохранён; освободите память и нажмите снова'; return; }
-        lsSet('kid', kq.id); closeSheet(); try { if (N().rerender) N().rerender(); } catch (x) { }
+        lsSet('kid', kq.id); mtSaved(); closeSheet(); try { if (N().rerender) N().rerender(); } catch (x) { }
         toast('✓ ' + esc(kq.label) + ': черновик ' + esc(E.slot) + ' — подтвердите после осмотра'); return;
       }
       if (b.id === 'exSave') {
@@ -4723,7 +4727,7 @@ window.__neoSaveErr = function (err, key) {
           if (first) { if (prev) ee.note = prev; else delete ee.note; } else { ee.slotNote = ee.slotNote || {}; if (prev) ee.slotNote[E.slot] = prev; else delete ee.slotNote[E.slot]; if (!Object.keys(ee.slotNote).length) delete ee.slotNote; }
           if (exPrev) ee.exams = JSON.parse(exPrev); else delete ee.exams; if (!Object.keys(ee).length) delete kk.days[E.date];
           b.textContent = '⚠ Не сохранено — память заполнена. Текст на экране сохранён; освободите память и нажмите снова'; return;
-        } lsSet('kid', kk.id);
+        } lsSet('kid', kk.id); mtSaved();
         // клиническая память (эксперимент, под флагом): значения этого сеанса → подтверждённые события, только для текущего интервала.
         // Ревью #20 (P0): дневник и журнал — две записи; их исход показывается раздельно, отказ журнала не скрывается.
         // Операция имеет устойчивый id; id событий детерминированы, поэтому повтор (кнопкой или после перезагрузки) не дублирует.

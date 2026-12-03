@@ -6,33 +6,34 @@
 (function () {
   var KEY = 'neo.metrics.v1', CAP = 300, MAX_MS = 30 * 60000;
   var SHEETS = { exsh: 'express', slsh: 'shiftlog' };
-  var SAVE = { exSave: 1, exSaveEv: 1, slSave: 1, slSaveMore: 1 };
   var cur = null;
 
   function load() { try { var j = JSON.parse(localStorage.getItem(KEY) || 'null'); if (j && j.v === 1 && Array.isArray(j.runs)) return j; } catch (e) { } return { v: 1, runs: [] }; }
   function store(j) { try { localStorage.setItem(KEY, JSON.stringify(j)); return true; } catch (e) { return false; } }
   function push(r) { var j = load(); j.runs.push(r); if (j.runs.length > CAP) j.runs = j.runs.slice(-CAP); store(j); }
 
-  function start(kind) { cur = { k: kind, t0: Date.now(), taps: 0, chars: 0, saved: false }; }
-  function finish() {
-    var c = cur; cur = null; if (!c) return;
-    var ms = Date.now() - c.t0;
-    if (!c.saved || ms > MAX_MS || ms < 0) return;      // закрыто без записи или оставлено открытым — не замер
-    push({ k: c.k, ms: ms, taps: c.taps, chars: c.chars, at: c.t0 });
+  function start(kind) { cur = { k: kind, t0: Date.now(), taps: 0, chars: 0 }; }
+  // Замер фиксирует САМО приложение после успешного сохранения (saved()), а не нажатие кнопки: пустой текст, нет ребёнка,
+  // отказ памяти, «закрыл без записи» замером не становятся. Каждая успешная запись — отдельный замер; после неё
+  // («Записать и ещё») счёт начинается заново.
+  function saved() {
+    var c = cur; if (!c) return;
+    var now = Date.now(), ms = now - c.t0;
+    if (ms >= 0 && ms <= MAX_MS) push({ k: c.k, ms: ms, taps: c.taps, chars: c.chars, at: c.t0 });
+    c.t0 = now; c.taps = 0; c.chars = 0;
   }
+  function finish() { if (cur && cur.timer) clearTimeout(cur.timer); cur = null; }
 
   function init() {
     if (!document.body) return;
     document.addEventListener('click', function (e) {
       if (!cur) return;
       cur.taps++;
-      var b = e.target && e.target.closest ? e.target.closest('button') : null;
-      if (b && SAVE[b.id]) cur.saved = true;
     }, true);
     document.addEventListener('input', function (e) {
       if (!cur) return;
-      var d = e.data; if (typeof d === 'string') cur.chars += d.length;
-      else if (e.inputType === 'insertFromPaste' || e.inputType === 'insertFromDrop') cur.chars += 0;   // вставка не набор
+      if (/^insertFrom/.test(e.inputType || '')) return;                 // вставка/перетаскивание — не набор (проверяем тип раньше data)
+      if (typeof e.data === 'string') cur.chars += e.data.length;
     }, true);
     new MutationObserver(function (ms) {
       ms.forEach(function (m) {
@@ -65,6 +66,6 @@
   }
   function clear() { try { localStorage.removeItem(KEY); } catch (e) { } return true; }
 
-  window.__neoMetrics = { runs: function () { return load().runs; }, summary: sum, text: text, clear: clear };
+  window.__neoMetrics = { runs: function () { return load().runs; }, summary: sum, text: text, clear: clear, saved: saved };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 })();
