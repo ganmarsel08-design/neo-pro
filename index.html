@@ -2720,7 +2720,7 @@ window.__neoSaveErr = function (err, key) {
       '<p class="meta" id="dpTot">Детей: ' + S.totals.kids + ' · черновиков к подтверждению: ' + S.totals.confirm + ' · пропущенных интервалов: ' + S.totals.missing + (S.totals.feed ? ' · кормлений не отмечено: ' + S.totals.feed : '') + (S.totals.recheck ? ' · после ухудшения нет записей: ' + S.totals.recheck : '') + ' · всё оформлено: ' + S.totals.clean + '</p>' +
       '<div class="chips"><button type="button" id="dpOnly"' + (UI.only ? ' aria-pressed="true"' : '') + '>Только с задачами</button></div>' +
       '<p class="meta">Показано только записанное в приложении. Диспетчер ничего не назначает; «последнее известное» — не осмотр.</p>' +
-      '<div class="actions"><button type="button" class="btn pro-btn" id="dpCopy">Копировать передачу дежурства</button></div></div>' +
+      '<div class="actions"><button type="button" class="btn pro-btn" id="dpCopy">Копировать передачу дежурства</button></div>' + metBlock() + '</div>' +
       (rows.length ? rows.map(function (r) {
         return '<section class="card dp-kid' + (r.tasks.length ? '' : ' dp-done') + '" data-id="' + esc(r.id) + '"><div class="dp-h"><b>' + esc(r.label) + '</b><a href="#kid-' + encodeURIComponent(r.id) + '">карта →</a></div>' +
           (r.dol ? '<p class="meta">' + esc(dolText(r.dol)) + '</p>' : '') +
@@ -2733,11 +2733,17 @@ window.__neoSaveErr = function (err, key) {
     J.querySelectorAll('[data-shift]').forEach(function (b) { b.onclick = function () { UI.shift = b.dataset.shift; render(J); }; });
     J.querySelector('#dpOnly').onclick = function () { UI.only = !UI.only; render(J); };
     J.querySelectorAll('[data-drafts]').forEach(function (b) { b.onclick = function () { window.__neoExpress.openDrafts(b.dataset.drafts); }; });
+    var mc = J.querySelector('#dpMetClear'); if (mc) mc.onclick = function () { if (window.__neoMetrics) window.__neoMetrics.clear(); render(J); };
     J.querySelector('#dpCopy').onclick = async function () {
       var S2 = scan(N().kids(), { now: Date.now(), shift: UI.shift }), txt = handover(S2, { onlyTasks: false });
       try { await navigator.clipboard.writeText(txt); toast('✓ Передача дежурства скопирована: ' + S2.totals.kids + ' дет.'); }
       catch (e) { toast('⚠ Не удалось скопировать — выделите текст вручную.'); var ta = document.createElement('textarea'); ta.className = 'ctext'; ta.rows = 12; ta.value = txt; ta.id = 'dpText'; J.querySelector('.card').appendChild(ta); }
     };
+  }
+  // локальный счётчик ввода (metrics.js): только на этом телефоне, без фамилий и текста; показывается как есть
+  function metBlock() {
+    var M = window.__neoMetrics, t = M && M.text ? M.text() : '';
+    return t ? '<p class="meta" id="dpMet"><b>Моя статистика ввода</b> (только на этом телефоне; для замера, не оценка работы)<br>' + esc(t).replace(/\n/g, '<br>') + '</p><div class="actions"><button type="button" class="btn ghost" id="dpMetClear">Сбросить статистику</button></div>' : '';
   }
   api.render = render;
   window.__neoDisp = render;
@@ -2758,6 +2764,77 @@ window.__neoSaveErr = function (err, key) {
   new MutationObserver(function () { clearTimeout(link._t); link._t = setTimeout(link, 90); }).observe(document.body, { childList: true, subtree: true });
   window.addEventListener('hashchange', function () { setTimeout(link, 170); });
   setTimeout(link, 600);
+})();
+</script>
+<script id="metrics">/* Локальный счётчик ввода: сколько времени и нажатий уходит от открытия листа записи до сохранения.
+   Считается только в экспресс-дневнике (лист #exsh) и журнале смены (лист #slsh). Данные остаются на этом телефоне
+   (localStorage), никуда не отправляются. В запись НЕ попадают ни фамилия, ни ребёнок, ни текст: только вид листа,
+   длительность, число нажатий и число набранных символов. Без замера утверждать экономию времени нельзя —
+   счётчик нужен, чтобы замер вообще можно было сделать (docs/benchmark-zero-typing.md). Клиническую логику не затрагивает. */
+(function () {
+  var KEY = 'neo.metrics.v1', CAP = 300, MAX_MS = 30 * 60000;
+  var SHEETS = { exsh: 'express', slsh: 'shiftlog' };
+  var SAVE = { exSave: 1, exSaveEv: 1, slSave: 1, slSaveMore: 1 };
+  var cur = null;
+
+  function load() { try { var j = JSON.parse(localStorage.getItem(KEY) || 'null'); if (j && j.v === 1 && Array.isArray(j.runs)) return j; } catch (e) { } return { v: 1, runs: [] }; }
+  function store(j) { try { localStorage.setItem(KEY, JSON.stringify(j)); return true; } catch (e) { return false; } }
+  function push(r) { var j = load(); j.runs.push(r); if (j.runs.length > CAP) j.runs = j.runs.slice(-CAP); store(j); }
+
+  function start(kind) { cur = { k: kind, t0: Date.now(), taps: 0, chars: 0, saved: false }; }
+  function finish() {
+    var c = cur; cur = null; if (!c) return;
+    var ms = Date.now() - c.t0;
+    if (!c.saved || ms > MAX_MS || ms < 0) return;      // закрыто без записи или оставлено открытым — не замер
+    push({ k: c.k, ms: ms, taps: c.taps, chars: c.chars, at: c.t0 });
+  }
+
+  function init() {
+    if (!document.body) return;
+    document.addEventListener('click', function (e) {
+      if (!cur) return;
+      cur.taps++;
+      var b = e.target && e.target.closest ? e.target.closest('button') : null;
+      if (b && SAVE[b.id]) cur.saved = true;
+    }, true);
+    document.addEventListener('input', function (e) {
+      if (!cur) return;
+      var d = e.data; if (typeof d === 'string') cur.chars += d.length;
+      else if (e.inputType === 'insertFromPaste' || e.inputType === 'insertFromDrop') cur.chars += 0;   // вставка не набор
+    }, true);
+    new MutationObserver(function (ms) {
+      ms.forEach(function (m) {
+        // лист перерисовывается как «удалить + добавить» (выбор ребёнка, шаги): это тот же сеанс, а не новый
+        m.removedNodes.forEach(function (n) { if (cur && n.id && SHEETS[n.id] === cur.k && !cur.timer) { var c = cur; c.timer = setTimeout(function () { if (cur === c) finish(); }, 0); } });
+        m.addedNodes.forEach(function (n) {
+          if (!n.id || !SHEETS[n.id]) return;
+          if (cur && cur.timer && SHEETS[n.id] === cur.k) { clearTimeout(cur.timer); cur.timer = null; return; }
+          if (cur) finish(); start(SHEETS[n.id]);
+        });
+      });
+    }).observe(document.body, { childList: true });
+  }
+
+  function med(a) { if (!a.length) return null; var s = a.slice().sort(function (x, y) { return x - y; }), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; }
+  function sum(kind) {
+    var r = load().runs.filter(function (x) { return !kind || x.k === kind; });
+    if (!r.length) return { n: 0 };
+    var ms = r.map(function (x) { return x.ms; }), tp = r.map(function (x) { return x.taps; });
+    return { n: r.length, ms: { med: med(ms), min: Math.min.apply(null, ms), max: Math.max.apply(null, ms) }, taps: { med: med(tp), min: Math.min.apply(null, tp), max: Math.max.apply(null, tp) }, chars: { med: med(r.map(function (x) { return x.chars; })) } };
+  }
+  var sec = function (ms) { return Math.round(ms / 1000) + ' с'; };
+  var NAMES = { express: 'Экспресс-дневник', shiftlog: 'Журнал смены' };
+  function text() {
+    var L = Object.keys(NAMES).map(function (k) {
+      var s = sum(k); if (!s.n) return null;
+      return NAMES[k] + ': записей ' + s.n + ', время — медиана ' + sec(s.ms.med) + ' (' + sec(s.ms.min) + '–' + sec(s.ms.max) + '), нажатий — медиана ' + s.taps.med + ' (' + s.taps.min + '–' + s.taps.max + '), набрано символов — медиана ' + s.chars.med;
+    }).filter(Boolean);
+    return L.length ? L.join('\n') : '';
+  }
+  function clear() { try { localStorage.removeItem(KEY); } catch (e) { } return true; }
+
+  window.__neoMetrics = { runs: function () { return load().runs; }, summary: sum, text: text, clear: clear };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 })();
 </script>
 <script id="proto-hints">/* Подсказки по протоколам — из базы правил «Антидефекта» (пилот rules-0.3: РДС №4/2016, НЭК и сепсис №185/2023).
