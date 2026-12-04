@@ -415,6 +415,8 @@
 
   /* ================= ОКНО ================= */
   var E = null;
+  // локальный счётчик ввода: замер фиксируется только по успешному сохранению (после проверки записи), не по нажатию
+  function mtSaved() { try { if (window.__neoMetrics) window.__neoMetrics.saved(); } catch (e) { } }
   function closeSheet() { var s = document.getElementById('exsh'); if (s) s.remove(); if (!document.getElementById('vsh') && !document.getElementById('slsh') && !document.getElementById('ash')) document.body.classList.remove('vopen'); }
   function sheet(html) {
     var s = document.getElementById('exsh');
@@ -717,7 +719,7 @@
         var valV = prevV ? prevV.replace(/\s+$/, '') + '\n\n' + evTxt : evTxt;
         if (fV) ee0.note = valV; else { ee0.slotNote = ee0.slotNote || {}; ee0.slotNote[mainSlot] = valV; }
         if (!saveOK(kv)) { if (hadV) dv[E.date] = JSON.parse(snapV); else delete dv[E.date]; b.textContent = '⚠ Не сохранено — память заполнена'; return; }
-        closeSheet(); try { if (N().rerender) N().rerender(); } catch (x) { }
+        mtSaved(); closeSheet(); try { if (N().rerender) N().rerender(); } catch (x) { }
         toast('✓ ' + esc(kv.label) + ': события и план — без осмотра, ' + esc(mainSlot)); return;
       }
       if (parts) {
@@ -745,7 +747,7 @@
             var o5 = JSON.parse(snap); if (o5.note != null) ed.note = o5.note; else delete ed.note; if (o5.slotNote) ed.slotNote = o5.slotNote; else delete ed.slotNote; if (o5.drafts) ed.drafts = o5.drafts; else delete ed.drafts; if (o5.hsrc) ed.hsrc = o5.hsrc; else delete ed.hsrc; if (o5.exams) ed.exams = o5.exams; else delete ed.exams;
             if (!Object.keys(ed).length) delete kd.days[E.date];
             b.textContent = '⚠ Не сохранено — память заполнена. Текст на экране сохранён; освободите память и нажмите снова'; return;
-          } lsSet('kid', kd.id); closeSheet(); try { if (N().rerender) N().rerender(); } catch (x) { }
+          } lsSet('kid', kd.id); mtSaved(); closeSheet(); try { if (N().rerender) N().rerender(); } catch (x) { }
           toast('✓ ' + esc(kd.label) + ': в дневник — ' + nw + ' интерв.' + (nd ? ', черновиков ' + nd + ' — подтвердите после осмотра' : ''), 'Отменить', function () {
             var k4 = getKid(kd.id), o4 = JSON.parse(snap), e4 = k4.days[E.date] || (k4.days[E.date] = {});
             if (o4.note) e4.note = o4.note; else delete e4.note; if (o4.slotNote) e4.slotNote = o4.slotNote; else delete e4.slotNote; if (o4.drafts) e4.drafts = o4.drafts; else delete e4.drafts; if (o4.hsrc) e4.hsrc = o4.hsrc; else delete e4.hsrc; if (o4.exams) e4.exams = o4.exams; else delete e4.exams;
@@ -763,7 +765,7 @@
         var bq = out.replace(/^.*\n/, '').replace(/^\n/, '').trim(); if (!bq) return;
         eq.drafts = eq.drafts || {}; eq.drafts[E.slot] = { text: bq, same: null, at: Date.now(), src: 'express', f: cmVals(E.f), fsrc: (E.text || '').trim() ? 'dictation' : 'manual' };
         if (!saveOK(kq)) { if (hadQ) kq.days[E.date] = JSON.parse(snapQ); else delete kq.days[E.date]; b.textContent = '⚠ Не сохранено — память заполнена. Текст на экране сохранён; освободите память и нажмите снова'; return; }
-        lsSet('kid', kq.id); closeSheet(); try { if (N().rerender) N().rerender(); } catch (x) { }
+        lsSet('kid', kq.id); mtSaved(); closeSheet(); try { if (N().rerender) N().rerender(); } catch (x) { }
         toast('✓ ' + esc(kq.label) + ': черновик ' + esc(E.slot) + ' — подтвердите после осмотра'); return;
       }
       if (b.id === 'exSave') {
@@ -776,7 +778,7 @@
           if (first) { if (prev) ee.note = prev; else delete ee.note; } else { ee.slotNote = ee.slotNote || {}; if (prev) ee.slotNote[E.slot] = prev; else delete ee.slotNote[E.slot]; if (!Object.keys(ee.slotNote).length) delete ee.slotNote; }
           if (exPrev) ee.exams = JSON.parse(exPrev); else delete ee.exams; if (!Object.keys(ee).length) delete kk.days[E.date];
           b.textContent = '⚠ Не сохранено — память заполнена. Текст на экране сохранён; освободите память и нажмите снова'; return;
-        } lsSet('kid', kk.id);
+        } lsSet('kid', kk.id); mtSaved();
         // клиническая память (эксперимент, под флагом): значения этого сеанса → подтверждённые события, только для текущего интервала.
         // Ревью #20 (P0): дневник и журнал — две записи; их исход показывается раздельно, отказ журнала не скрывается.
         // Операция имеет устойчивый id; id событий детерминированы, поэтому повтор (кнопкой или после перезагрузки) не дублирует.

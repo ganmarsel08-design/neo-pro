@@ -98,6 +98,16 @@
   "text": "\n"
  },
  {
+  "file": "src/modules/metrics.js",
+  "type": "script",
+  "attrs": "id=\"metrics\"",
+  "minify": false
+ },
+ {
+  "type": "text",
+  "text": "\n"
+ },
+ {
   "file": "src/modules/proto-hints.js",
   "type": "script",
   "attrs": "id=\"proto-hints\"",
@@ -105,6 +115,26 @@
   "subst": {
    "__RULES_DATA__": "data/antidefect-rules.json"
   }
+ },
+ {
+  "type": "text",
+  "text": "\n"
+ },
+ {
+  "file": "src/modules/registry.js",
+  "type": "script",
+  "attrs": "id=\"registry\"",
+  "minify": false
+ },
+ {
+  "type": "text",
+  "text": "\n"
+ },
+ {
+  "file": "src/modules/modes.js",
+  "type": "script",
+  "attrs": "id=\"modes\"",
+  "minify": false
  },
  {
   "type": "text",

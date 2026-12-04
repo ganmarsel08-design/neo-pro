@@ -1,4 +1,4 @@
-// НеоДневник Pro: работа без интернета. Версия 202612021640
+// НеоДневник Pro: работа без интернета. Версия 202612040400
 const C = 'neopro-202612030921';
 const ASSETS = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(C).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting())); });
