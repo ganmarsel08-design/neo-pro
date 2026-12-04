@@ -173,7 +173,7 @@
       '<p class="meta" id="dpTot">Детей: ' + S.totals.kids + ' · черновиков к подтверждению: ' + S.totals.confirm + ' · пропущенных интервалов: ' + S.totals.missing + (S.totals.feed ? ' · кормлений не отмечено: ' + S.totals.feed : '') + (S.totals.recheck ? ' · после ухудшения нет записей: ' + S.totals.recheck : '') + ' · всё оформлено: ' + S.totals.clean + '</p>' +
       '<div class="chips"><button type="button" id="dpOnly"' + (UI.only ? ' aria-pressed="true"' : '') + '>Только с задачами</button></div>' +
       '<p class="meta">Показано только записанное в приложении. Диспетчер ничего не назначает; «последнее известное» — не осмотр.</p>' +
-      '<div class="actions"><button type="button" class="btn pro-btn" id="dpCopy">Копировать передачу дежурства</button></div></div>' +
+      '<div class="actions"><button type="button" class="btn pro-btn" id="dpCopy">Копировать передачу дежурства</button></div>' + metBlock() + '</div>' +
       (rows.length ? rows.map(function (r) {
         return '<section class="card dp-kid' + (r.tasks.length ? '' : ' dp-done') + '" data-id="' + esc(r.id) + '"><div class="dp-h"><b>' + esc(r.label) + '</b><a href="#kid-' + encodeURIComponent(r.id) + '">карта →</a></div>' +
           (r.dol ? '<p class="meta">' + esc(dolText(r.dol)) + '</p>' : '') +
@@ -186,11 +186,17 @@
     J.querySelectorAll('[data-shift]').forEach(function (b) { b.onclick = function () { UI.shift = b.dataset.shift; render(J); }; });
     J.querySelector('#dpOnly').onclick = function () { UI.only = !UI.only; render(J); };
     J.querySelectorAll('[data-drafts]').forEach(function (b) { b.onclick = function () { window.__neoExpress.openDrafts(b.dataset.drafts); }; });
+    var mc = J.querySelector('#dpMetClear'); if (mc) mc.onclick = function () { if (window.__neoMetrics) window.__neoMetrics.clear(); render(J); };
     J.querySelector('#dpCopy').onclick = async function () {
       var S2 = scan(N().kids(), { now: Date.now(), shift: UI.shift }), txt = handover(S2, { onlyTasks: false });
       try { await navigator.clipboard.writeText(txt); toast('✓ Передача дежурства скопирована: ' + S2.totals.kids + ' дет.'); }
       catch (e) { toast('⚠ Не удалось скопировать — выделите текст вручную.'); var ta = document.createElement('textarea'); ta.className = 'ctext'; ta.rows = 12; ta.value = txt; ta.id = 'dpText'; J.querySelector('.card').appendChild(ta); }
     };
+  }
+  // локальный счётчик ввода (metrics.js): только на этом телефоне, без фамилий и текста; показывается как есть
+  function metBlock() {
+    var M = window.__neoMetrics, t = M && M.text ? M.text() : '';
+    return t ? '<p class="meta" id="dpMet"><b>Моя статистика ввода</b> (только на этом телефоне; для замера, не оценка работы)<br>' + esc(t).replace(/\n/g, '<br>') + '</p><div class="actions"><button type="button" class="btn ghost" id="dpMetClear">Сбросить статистику</button></div>' : '';
   }
   api.render = render;
   window.__neoDisp = render;
