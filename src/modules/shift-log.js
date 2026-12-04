@@ -304,6 +304,7 @@
       var it = addEvent(S.kid, o); if (!it) return bad('Не удалось сохранить: ребёнок не найден.');
       lsSet('kid', S.kid); if (S.type !== 'wors') lsSet('type', S.type); refresh();
       if (it.unsaved) { toast('⚠ ' + esc(nm) + ': НЕ сохранено на телефоне — память заполнена.'); return; }
+      try { if (window.__neoMetrics) window.__neoMetrics.saved(); } catch (e) { }   // замер — только по успешной записи
       if (more) { S.text = ''; S.steps = []; S.hm = nowHM(); S.date = today(); renderAdd(); toast('✓ ' + esc(nm) + ': записано в ' + it.hm); return; }
       var kidId = S.kid;
       closeSheet();
