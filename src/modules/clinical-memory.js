@@ -400,8 +400,15 @@
       iv = intervalOf(now);
       if (!iv || iv.shift_date !== o.date || iv.label !== slot) return { ok: true, journal: j, ids: [], skipped: 'not_current_interval' };
     }
+    var planTime = null, timedSkipped = 0;
+    // собственное время факта: ЧЧ:ММ внутри интервала осмотра той же смены, не в будущем (ночью — календарно следующий день)
+    var ownTime = function (hm) {
+      var m = /^(\d{2}):(\d{2})$/.exec(String(hm || '')); if (!m || +m[1] > 23 || +m[2] > 59 || !validDate(o.date)) return null;
+      var ms = at(hm < '08:30' ? addDay(o.date) : o.date, hm), iv2 = ms <= now ? intervalOf(ms) : null;
+      return iv2 && iv2.shift_date === o.date && iv2.label === iv.label ? ms : null;
+    };
     var f = o.f || {}, t = isoLocal(tEv), tRec = isoLocal(now), src = o.source === 'dictation' ? 'dictation' : 'manual', evs = [];
-    var base = function (type, data) { return { event_id: 'ex-' + fnv(o.pid + '|' + now + '|' + (tEv === now ? '' : tEv + '|') + type + '|' + canon(data)), patient_id: o.pid, event_time: t, recorded_at: tRec, source: src, author: o.author == null ? null : o.author, status: 'confirmed', type: type, data: data, supersedes: null, revision: 1 }; };
+    var base = function (type, data, own) { var te = own != null ? own : tEv; return { event_id: 'ex-' + fnv(o.pid + '|' + now + '|' + (te === now ? '' : te + '|') + type + '|' + canon(data)), patient_id: o.pid, event_time: own != null ? isoLocal(own) : t, recorded_at: tRec, source: src, author: o.author == null ? null : o.author, status: 'confirmed', type: type, data: data, supersedes: null, revision: 1 }; };
     var vit = {}, map = { hr: ['hr', '/мин'], rr: ['rr', '/мин'], spo2: ['spo2', '%'], t: ['temp', '°C'] };
     Object.keys(map).forEach(function (k) { var v = posNum(f[k]); if (v != null) vit[map[k][0]] = { value: v, unit: map[k][1] }; });
     if (Object.keys(vit).length) evs.push(base('vitals', { vitals: vit }));
@@ -418,11 +425,22 @@
       if (q != null) fp.every_h = q;
       if (f.feedRt === 'зонд') fp.route = 'зонд'; else if (f.feedRt === 'сам') fp.route = 'самостоятельно';
       if (typeof f.feedTp === 'string' && f.feedTp.trim()) fp.formula = f.feedTp.trim();
-      evs.push(base('feeding_plan', fp));
+      // явное время начала плана («план с 21:05»): своё время события, а не время осмотра/записи; вне интервала или в
+      // будущем — не угадывается, остаётся время осмотра, а в отчёте помечается plan_time:'bad'
+      var pf = o.planFrom != null ? ownTime(o.planFrom) : null;
+      if (o.planFrom != null && pf == null) planTime = 'bad';
+      evs.push(base('feeding_plan', fp, pf));
     }
+    // факты с собственным временем, подтверждённые врачом (процедуры): intervention, время события = названное время,
+    // текст — как у врача. Вне интервала осмотра / в будущем / пустой текст — не записывается (timed_skipped), не угадывается.
+    (Array.isArray(o.timed) ? o.timed : []).forEach(function (x) {
+      var ms = x && typeof x.text === 'string' && x.text.trim().length <= 400 && x.text.trim() ? ownTime(x.hm) : null;
+      if (ms == null) { timedSkipped++; return; }
+      evs.push(base('intervention', { text: x.text.trim() }, ms));
+    });
     var ids = [];
     for (var i = 0; i < evs.length; i++) { var r = append(j, evs[i]); if (!r.ok) return r; j = r.journal; ids.push(evs[i].event_id); }
-    return { ok: true, journal: j, ids: ids, skipped: ids.length ? null : 'no_values' };
+    return { ok: true, journal: j, ids: ids, skipped: ids.length ? null : 'no_values', plan_time: planTime, timed_skipped: timedSkipped };
   }
 
   /* ---------- миграция kid.log (журнал смены) ---------- */

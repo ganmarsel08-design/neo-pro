@@ -4130,6 +4130,49 @@ window.__neoSaveErr = function (err, key) {
     return String(text || '').replace(/([.!?;])\s+/g, '$1\u0001').split(/\u0001|\n+/).map(function (x) { return x.trim().replace(/[.;]+$/, ''); }).filter(function (x) { return x && EVW.test(norm(x)) && !/(оап|проток)/.test(norm(x)); });
   }
 
+  /* ================= ФАКТЫ СО ВРЕМЕНЕМ ИЗ ДИКТОВКИ (Issue #29) =================
+     Фразы с явным временем («план с 21:05», «фактически в 21:00 введено … 12 мл», «в 23:55 переустановлен зонд») — это
+     НЕ время осмотра. Программа лишь предлагает их врачу; записывается только то, что врач отметил галочкой (по умолчанию
+     — ничего), и записывается со своим временем: план — началом плана, факт кормления — в гидробаланс (как отметка),
+     процедура — событием клинической памяти. Неясная фраза остаётся только в тексте. Время и статус не угадываются. */
+  var lowN = function (s) { return String(s || '').toLowerCase().replace(/ё/g, 'е'); };
+  var hmN = function (s) { var m = /^(\d{1,2})[:.](\d{2})$/.exec(s); if (!m || +m[1] > 23 || +m[2] > 59) return null; return ('0' + m[1]).slice(-2) + ':' + m[2]; };
+  var hash6 = function (s) { var h = 5381; s = String(s); for (var i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0; return h.toString(36); };
+  var PROCV = /переустановлен|установлен|санац|санирован|катетериз|промыт|пункци|проведен|выполнен/;
+  function timedFrom(text) {
+    var out = [], plan = null, warn = [];
+    String(text || '').replace(/([.!?;])\s+/g, '$1\u0001').split(/\u0001|\n+/).forEach(function (raw) {
+      var c = raw.trim().replace(/[.;]+$/, ''); if (!c) return;
+      var n = lowN(c), mp = /(?:^|\s)план\s+с\s+(\d{1,2}[:.]\d{2})(?!\d)/.exec(n);
+      if (mp) { var hp = hmN(mp[1]); if (hp && !plan) plan = { k: 'plan', hm: hp, text: c }; return; }
+      var mt = /(?:^|\s)в\s+(\d{1,2}[:.]\d{2})(?!\d)/.exec(n), h = mt && hmN(mt[1]); if (!h) return;
+      var ml = /(\d+(?:[.,]\d+)?)\s*мл/.exec(n);
+      if (/введен|введён|получил|выпил|съел/.test(n) && ml && !/(^|\s)план(\s|$)/.test(n)) { out.push({ k: 'fact', hm: h, ml: ml[1].replace(',', '.'), text: c }); return; }
+      if (PROCV.test(n)) { out.push({ k: 'proc', hm: h, text: cap(c.replace(/^\s*в\s+\d{1,2}[:.]\d{2}\s*[,:—-]?\s*/i, '')) }); return; }
+      if (/cpap|ивл|nippv|канюл|fio2|peep/.test(n)) warn.push('«' + c + '»: поддержка/параметры записываются временем осмотра — время ' + h + ' из фразы не используется; при необходимости внесите отдельным событием.');
+    });
+    if (plan) out.unshift(plan);
+    out.forEach(function (x) { x.id = 'tf' + hash6(x.k + '|' + x.hm + '|' + (x.ml || '') + '|' + x.text); });
+    return { items: out, warn: warn };
+  }
+  var tfLabel = function (x) { return x.k === 'plan' ? 'План с ' + x.hm + ' (время начала плана)' : x.k === 'fact' ? 'В ' + x.hm + ' введено ' + String(x.ml).replace('.', ',') + ' мл (факт → гидробаланс)' : 'В ' + x.hm + ': ' + x.text + ' (процедура → клиническая память)'; };
+  // выбранное врачом → части для журнала (plan, procs) и гидробаланса (facts)
+  function tfSel(items) {
+    var on = (items || []).filter(function (x) { return x && x.on; }), pl = on.filter(function (x) { return x.k === 'plan'; })[0];
+    return { planFrom: pl ? pl.hm : null, procs: on.filter(function (x) { return x.k === 'proc'; }).map(function (x) { return { hm: x.hm, text: x.text }; }), facts: on.filter(function (x) { return x.k === 'fact'; }) };
+  }
+  // факт кормления → отметка гидробаланса со своим временем; уже есть такая же отметка — не дублируется; результат — по каждому
+  function tfFacts(kid, date, facts) {
+    var res = { ids: [], fail: [] }, k = getKid(kid);
+    (facts || []).forEach(function (x) {
+      var id = 'xf-' + hash6(kid + '|' + date + '|' + x.hm + '|' + x.ml), cal = x.hm < '08:30' ? nextDay(date) : date;
+      if (k && (k.fluid || []).some(function (f) { return f.kind === 'feed' && !f.void && f.date === cal && f.hm === x.hm && f.id !== id; })) { res.fail.push('в ' + x.hm + ' отметка кормления уже есть — не дублируется'); return; }
+      var r; try { r = fluidAdd(kid, { kind: 'feed', date: date, hm: x.hm, st: 'given', ml: x.ml, id: id }); } catch (e) { r = { ok: false, why: 'ошибка' }; }
+      if (r && r.ok) res.ids.push(id); else res.fail.push('в ' + x.hm + ': ' + ((r && r.why) || 'не записано'));
+    });
+    return res;
+  }
+
   /* ================= КАРТОЧКИ ЗАБОЛЕВАНИЙ (conds.js) ================= */
   var C = function () { return window.__neoConds; };
   // Единый вход расчёта доз: только строгие конечные положительные числа; масса — ТЕКУЩАЯ, названная врачом (масса при рождении для доз не подставляется);
@@ -4507,6 +4550,8 @@ window.__neoSaveErr = function (err, key) {
     E.conds = C() ? C().detect(E.text).map(function (id) { return keep[id] || C().make(id, E.text); }) : [];
     (E.conds0 || []).forEach(function (e) { if (!E.conds.some(function (x) { return x.id === e.id; })) E.conds.push(e); });
     E.events = eventPhrases(E.text); E.justs = {};
+    var tp = timedFrom(E.text), was = {}; (E.timed || []).forEach(function (x) { was[x.id] = x.on; });
+    E.timed = tp.items.map(function (x) { x.on = !!was[x.id]; return x; }); E.twarn = tp.warn;   // галочка сохраняется, пока фраза та же; по умолчанию — не отмечено
   }
 
   /* ---------- шаг 2: как понял + вопросы ---------- */
@@ -4543,10 +4588,12 @@ window.__neoSaveErr = function (err, key) {
       (E.day ? daySec() : '') +
       (E.conds || []).map(cardHTML).join('') + addPicker() +
       (E.events.length ? '<section class="card ex-sec"><h3>События и назначения</h3><ul class="ex-ev">' + E.events.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>' + (hints.length && HN ? '<div id="exHints">' + HN.list(hints, { hideOk: false }) + '</div>' : '') + '</section>' : '') +
+      (!E.day && ((E.timed || []).length || (E.twarn || []).length) ? '<section class="card ex-sec" id="exTimed"><h3>Факты со временем — подтвердите</h3>' + ((E.timed || []).length ? '<p class="meta">Отметьте то, что произошло именно в названное время: оно запишется с этим временем, а не со временем осмотра. Неотмеченное не записывается (останется только в тексте дневника).</p>' + E.timed.map(function (x) { return '<label class="ex-tf" style="display:block;margin:6px 0"><input type="checkbox" data-tf="' + esc(x.id) + '"' + (x.on ? ' checked' : '') + '> ' + esc(tfLabel(x)) + '</label>'; }).join('') : '') + (E.twarn || []).map(function (w) { return '<p class="meta ex-miss">' + esc(w) + '</p>'; }).join('') + '</section>' : '') +
       '<section class="card ex-sec"><h3>Добавить своими словами</h3><textarea id="exExtra" rows="2" class="ctext" placeholder="Например: неврологический статус, план обследования">' + esc(E.extra) + '</textarea></section>' +
       '<div class="actions ex-act"><button type="button" class="btn pro-btn" id="exBuild">Собрать дневник →</button><button type="button" class="btn ghost" id="exBack">← Диктовка</button></div>';
     var sh = sheet(html), box = sh.querySelector('.vbox');
     if (HN && hints.length) { var hb = box.querySelector('#exHints'); if (hb) HN.bind(hb, function () { return E.hints; }, E, function () { hb.innerHTML = HN.list(E.hints, { hideOk: false }); markJust(hb); }); markJust(hb); }
+    box.addEventListener('change', function (e) { var t = e.target; if (t && t.dataset && t.dataset.tf) (E.timed || []).forEach(function (x) { if (x.id === t.dataset.tf) x.on = !!t.checked; }); });
     box.addEventListener('input', function (e) {
       var t = e.target;
       if (t.dataset.in) { var key = t.dataset.in, v = t.value.trim(); E.f[key] = v === '' ? null : (['hr', 'rr', 'spo2', 'fio2', 'w', 'dol', 'feedQ', 'feedInc', 'feedMax', 'iv'].indexOf(key) >= 0 ? num(v) : v); fdraw(); t.closest('.ex-fld').classList.toggle('miss', v === ''); redrawAll(box); }
@@ -4773,7 +4820,7 @@ window.__neoSaveErr = function (err, key) {
         // нет осмотра или интервал в будущем — только черновик, как в режиме «весь день»
         var kq = getKid(E.kid); kq.days = kq.days || {}; var hadQ = !!kq.days[E.date], eq = kq.days[E.date] || (kq.days[E.date] = {}), snapQ = JSON.stringify(eq);
         var bq = out.replace(/^.*\n/, '').replace(/^\n/, '').trim(); if (!bq) return;
-        eq.drafts = eq.drafts || {}; eq.drafts[E.slot] = { text: bq, same: null, at: Date.now(), src: 'express', f: cmVals(E.f), fsrc: (E.text || '').trim() ? 'dictation' : 'manual' };
+        eq.drafts = eq.drafts || {}; eq.drafts[E.slot] = { text: bq, same: null, at: Date.now(), src: 'express', f: cmVals(E.f), fsrc: (E.text || '').trim() ? 'dictation' : 'manual', tf: E.day ? undefined : (E.timed || []).filter(function (x) { return x.on; }).map(function (x) { return { k: x.k, hm: x.hm, ml: x.ml, text: x.text, on: true }; }) };
         if (!saveOK(kq)) { if (hadQ) kq.days[E.date] = JSON.parse(snapQ); else delete kq.days[E.date]; b.textContent = '⚠ Не сохранено — память заполнена. Текст на экране сохранён; освободите память и нажмите снова'; return; }
         lsSet('kid', kq.id); mtSaved(); closeSheet(); try { if (N().rerender) N().rerender(); } catch (x) { }
         toast('✓ ' + esc(kq.label) + ': черновик ' + esc(E.slot) + ' — подтвердите после осмотра'); return;
@@ -4793,15 +4840,17 @@ window.__neoSaveErr = function (err, key) {
         // Ревью #20 (P0): дневник и журнал — две записи; их исход показывается раздельно, отказ журнала не скрывается.
         // Операция имеет устойчивый id; id событий детерминированы, поэтому повтор (кнопкой или после перезагрузки) не дублирует.
         var M = window.__neoMemory, useCm = !!(M && M.store && M.store.recordExpress && M.store.flagOn && M.store.flagOn());
-        var label = esc(kk.label) + ': дневник ' + ddmm(E.date) + ' ' + esc(E.slot), cm = { ids: [], fail: false, op: null };
+        var label = esc(kk.label) + ': дневник ' + ddmm(E.date) + ' ' + esc(E.slot), cm = { ids: [], fail: false, op: null, note: '' };
+        var TF = tfSel(E.day ? [] : E.timed), fres = TF.facts.length ? tfFacts(kk.id, E.date, TF.facts) : null;   // факт кормления → гидробаланс (со своим временем)
         if (useCm) {
           var t0 = Date.now();
           cm.op = { op: 'xo-' + kk.id + '-' + t0, pid: kk.id, date: E.date, slot: E.slot, exam: E.exam, f: JSON.parse(JSON.stringify(E.f)), now: t0, source: (E.text || '').trim() ? 'dictation' : 'manual' };
+          if (TF.planFrom) cm.op.planFrom = TF.planFrom; if (TF.procs.length) cm.op.timed = TF.procs;   // только отмеченное врачом, со своим временем
           try { M.store.addPending(cm.op); } catch (x) { }                // переживает перезагрузку: модуль памяти повторит при запуске
         }
         var record = function () {
           var cr; try { cr = M.store.recordExpress(cm.op); } catch (x) { cr = { ok: false, error: 'exception' }; }
-          if (cr && cr.ok) { cm.ids = cr.ids || []; cm.fail = false; try { M.store.dropPending(cm.op.op); } catch (x) { } } else cm.fail = true;
+          if (cr && cr.ok) { cm.ids = cr.ids || []; cm.fail = false; cm.note = (cr.plan_time === 'bad' ? ' · ⚠ время плана вне интервала — записано временем осмотра' : '') + (cr.timed_skipped ? ' · ⚠ процедур не записано (время вне интервала или в будущем): ' + cr.timed_skipped : ''); try { M.store.dropPending(cm.op.op); } catch (x) { } } else cm.fail = true;
           return !cm.fail;
         };
         if (useCm) record();
@@ -4823,11 +4872,13 @@ window.__neoSaveErr = function (err, key) {
             if (raw != null) { try { M.store.restoreRaw(raw); } catch (x) { } }
             toast('⚠ Отмена не выполнена: дневник не сохранился. Клиническая память возвращена к прежнему состоянию.', 'Повторить отмену', undo, true); return;
           }
+          if (fres) fres.ids.forEach(function (fid) { try { fluidVoid(k0, fid, 'отмена записи дневника'); } catch (x) { } });   // факт кормления из диктовки — тоже отменяется
           if (cm.op) { try { M.store.dropPending(cm.op.op); } catch (x) { } }   // отменённая запись не должна «дозаписаться» после перезагрузки
           try { N().rerender(); } catch (x) { }
           toast('Отменено: ' + label + (cm.ids.length ? ' и события клинической памяти' : ''));
         };
-        var done = function () { toast('✓ ' + label + (useCm ? ' · ✓ клиническая память' : ''), 'Отменить', undo); };
+        var tfNote = fres ? (fres.ids.length ? ' · ✓ факт кормления в гидробаланс: ' + fres.ids.length : '') + (fres.fail.length ? ' · ⚠ ' + esc(fres.fail.join('; ')) : '') : '';
+        var done = function () { toast('✓ ' + label + (useCm ? ' · ✓ клиническая память' : '') + cm.note + tfNote, 'Отменить', undo); };
         var failed = function () {
           toast('✓ Дневник сохранён: ' + label + ' · ⚠ в клиническую память НЕ записано', 'Повторить запись в память', function () { if (record()) done(); else failed(); }, true);
         };
@@ -4868,10 +4919,13 @@ window.__neoSaveErr = function (err, key) {
      Время события = время осмотра врача; черновики режима «весь день» значений не хранят и событий не создают.
      Если врач правил текст при подтверждении, значения из сеанса могут не совпадать с записью — тогда события не создаются. */
   function draftToMemory(k, date, slot, dr, exam, asIs) {
-    var M = window.__neoMemory, st = M && M.store;
-    if (!st || !st.recordExpress || !st.flagOn || !st.flagOn() || !dr.f) return { state: 'off', ids: [] };
+    var M = window.__neoMemory, st = M && M.store, TF = tfSel(dr.tf);
+    // факты со временем, отмеченные врачом при сохранении черновика, переносятся только если текст не правили (как и значения)
+    var tfr = asIs && TF.facts.length ? tfFacts(k.id, date, TF.facts) : null;
+    if (!st || !st.recordExpress || !st.flagOn || !st.flagOn() || !dr.f) return { state: 'off', ids: [], tf: tfr };
     if (!asIs) return { state: 'edited', ids: [] };
-    var t0 = Date.now(), r = { state: 'failed', ids: [], op: { op: 'xd-' + k.id + '-' + t0, pid: k.id, date: date, slot: slot, exam: exam, f: dr.f, now: t0, source: dr.fsrc === 'dictation' ? 'dictation' : 'manual' } };
+    var t0 = Date.now(), r = { state: 'failed', ids: [], tf: tfr, op: { op: 'xd-' + k.id + '-' + t0, pid: k.id, date: date, slot: slot, exam: exam, f: dr.f, now: t0, source: dr.fsrc === 'dictation' ? 'dictation' : 'manual' } };
+    if (TF.planFrom) r.op.planFrom = TF.planFrom; if (TF.procs.length) r.op.timed = TF.procs;
     try { st.addPending(r.op); } catch (x) { }
     r.record = function () {
       var cr; try { cr = st.recordExpress(r.op); } catch (x) { cr = { ok: false, error: 'exception' }; }
@@ -4926,6 +4980,8 @@ window.__neoSaveErr = function (err, key) {
           if (!confirmDraft(x.k.id, x.date, x.slot, t, ex)) return fail();
           ed = null; edText = null; exam0 = ''; render();
           var lbl = '✓ ' + esc(x.k.label) + ', ' + esc(x.slot) + ' — в дневнике (осмотр ' + esc(ex) + ')', cmr = confirmDraft.cm;
+          var tfn = cmr && cmr.tf ? (cmr.tf.ids.length ? ' · ✓ факт кормления в гидробаланс: ' + cmr.tf.ids.length : '') + (cmr.tf.fail.length ? ' · ⚠ ' + esc(cmr.tf.fail.join('; ')) : '') : '';
+          lbl += tfn;
           var cmDone = function () { toast(lbl + (cmr.state === 'done' ? ' · ✓ клиническая память' : '')); };
           var cmFail = function () { toast(lbl + ' · ⚠ в клиническую память НЕ записано', 'Повторить запись в память', function () { if (cmr.record()) cmDone(); else cmFail(); }, true); };
           if (!cmr || cmr.state === 'off') toast(lbl);
@@ -6075,8 +6131,15 @@ window.__neoSaveErr = function (err, key) {
       iv = intervalOf(now);
       if (!iv || iv.shift_date !== o.date || iv.label !== slot) return { ok: true, journal: j, ids: [], skipped: 'not_current_interval' };
     }
+    var planTime = null, timedSkipped = 0;
+    // собственное время факта: ЧЧ:ММ внутри интервала осмотра той же смены, не в будущем (ночью — календарно следующий день)
+    var ownTime = function (hm) {
+      var m = /^(\d{2}):(\d{2})$/.exec(String(hm || '')); if (!m || +m[1] > 23 || +m[2] > 59 || !validDate(o.date)) return null;
+      var ms = at(hm < '08:30' ? addDay(o.date) : o.date, hm), iv2 = ms <= now ? intervalOf(ms) : null;
+      return iv2 && iv2.shift_date === o.date && iv2.label === iv.label ? ms : null;
+    };
     var f = o.f || {}, t = isoLocal(tEv), tRec = isoLocal(now), src = o.source === 'dictation' ? 'dictation' : 'manual', evs = [];
-    var base = function (type, data) { return { event_id: 'ex-' + fnv(o.pid + '|' + now + '|' + (tEv === now ? '' : tEv + '|') + type + '|' + canon(data)), patient_id: o.pid, event_time: t, recorded_at: tRec, source: src, author: o.author == null ? null : o.author, status: 'confirmed', type: type, data: data, supersedes: null, revision: 1 }; };
+    var base = function (type, data, own) { var te = own != null ? own : tEv; return { event_id: 'ex-' + fnv(o.pid + '|' + now + '|' + (te === now ? '' : te + '|') + type + '|' + canon(data)), patient_id: o.pid, event_time: own != null ? isoLocal(own) : t, recorded_at: tRec, source: src, author: o.author == null ? null : o.author, status: 'confirmed', type: type, data: data, supersedes: null, revision: 1 }; };
     var vit = {}, map = { hr: ['hr', '/мин'], rr: ['rr', '/мин'], spo2: ['spo2', '%'], t: ['temp', '°C'] };
     Object.keys(map).forEach(function (k) { var v = posNum(f[k]); if (v != null) vit[map[k][0]] = { value: v, unit: map[k][1] }; });
     if (Object.keys(vit).length) evs.push(base('vitals', { vitals: vit }));
@@ -6093,11 +6156,22 @@ window.__neoSaveErr = function (err, key) {
       if (q != null) fp.every_h = q;
       if (f.feedRt === 'зонд') fp.route = 'зонд'; else if (f.feedRt === 'сам') fp.route = 'самостоятельно';
       if (typeof f.feedTp === 'string' && f.feedTp.trim()) fp.formula = f.feedTp.trim();
-      evs.push(base('feeding_plan', fp));
+      // явное время начала плана («план с 21:05»): своё время события, а не время осмотра/записи; вне интервала или в
+      // будущем — не угадывается, остаётся время осмотра, а в отчёте помечается plan_time:'bad'
+      var pf = o.planFrom != null ? ownTime(o.planFrom) : null;
+      if (o.planFrom != null && pf == null) planTime = 'bad';
+      evs.push(base('feeding_plan', fp, pf));
     }
+    // факты с собственным временем, подтверждённые врачом (процедуры): intervention, время события = названное время,
+    // текст — как у врача. Вне интервала осмотра / в будущем / пустой текст — не записывается (timed_skipped), не угадывается.
+    (Array.isArray(o.timed) ? o.timed : []).forEach(function (x) {
+      var ms = x && typeof x.text === 'string' && x.text.trim().length <= 400 && x.text.trim() ? ownTime(x.hm) : null;
+      if (ms == null) { timedSkipped++; return; }
+      evs.push(base('intervention', { text: x.text.trim() }, ms));
+    });
     var ids = [];
     for (var i = 0; i < evs.length; i++) { var r = append(j, evs[i]); if (!r.ok) return r; j = r.journal; ids.push(evs[i].event_id); }
-    return { ok: true, journal: j, ids: ids, skipped: ids.length ? null : 'no_values' };
+    return { ok: true, journal: j, ids: ids, skipped: ids.length ? null : 'no_values', plan_time: planTime, timed_skipped: timedSkipped };
   }
 
   /* ---------- миграция kid.log (журнал смены) ---------- */
