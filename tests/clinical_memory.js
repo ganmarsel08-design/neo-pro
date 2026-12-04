@@ -389,5 +389,20 @@ test('контракт: partial — только true и только у фак�
   assert.ok(M.validateEvent(Object.assign({}, b, { type: 'feeding_given', data: { volume: { value: 4, unit: 'мл' }, partial: true } })).ok);
 });
 
+test('fromExpress: явное время плана и процедуры — своё время события; вне интервала/в будущем не угадывается', () => {
+  const now = Date.parse('2026-11-27T00:20:00+05:00');
+  const o = { pid: A, date: '2026-11-26', slot: '21:00–24:00', exam: '21:20', now, f: { feed: '15', feedQ: 3, feedRt: 'зонд' } };
+  let r = M.fromExpress(M.emptyJournal(), Object.assign({ planFrom: '21:05', timed: [{ hm: '23:55', text: 'Переустановлен зонд' }, { hm: '23:59', text: '' }, { hm: '08:40', text: 'вне интервала' }, { hm: '00:19', text: 'в другом интервале' }] }, o));
+  assert.ok(r.ok);
+  const by = {}; r.journal.events.forEach(e => { by[e.type] = e; });
+  assert.strictEqual(by.feeding_plan.event_time, '2026-11-26T21:05:00+05:00');
+  assert.strictEqual(by.intervention.event_time, '2026-11-26T23:55:00+05:00');
+  assert.strictEqual(by.intervention.data.text, 'Переустановлен зонд');
+  assert.strictEqual(r.timed_skipped, 3); assert.strictEqual(r.plan_time, null);
+  r = M.fromExpress(M.emptyJournal(), Object.assign({ planFrom: '23:59' }, o, { now: Date.parse('2026-11-26T22:00:00+05:00') }));
+  assert.strictEqual(r.plan_time, 'bad', 'время плана в будущем не принимается');
+  assert.strictEqual(r.journal.events.find(e => e.type === 'feeding_plan').event_time, '2026-11-26T21:20:00+05:00', 'остаётся время осмотра');
+});
+
 console.log((n - failed) + '/' + n + ' тестов клинической памяти прошли');
 process.exit(failed ? 1 : 0);
