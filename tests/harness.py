@@ -1,8 +1,7 @@
 """Общая обвязка браузерных тестов НеоДневника. Только синтетические данные.
 
 Сборка под тестом: переменная NEO_INDEX (по умолчанию index.html в корне).
-Копия сборки кладётся во временную папку; в копии отключён экран активации —
-в репозиторий эта правка не попадает.
+Копия сборки кладётся во временную папку без изменений (экран входа из приложения убран).
 """
 import asyncio, contextlib, datetime, http.server, json, os, pathlib, shutil, socket, tempfile, threading
 
@@ -19,9 +18,11 @@ def site(index_path=None):
     for f in ['manifest.webmanifest', 'sw.js', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png']:
         if (ROOT / f).exists(): shutil.copy(ROOT / f, d / f)
     html = src.read_text(encoding='utf-8')
-    if html.count(ACTIVATION) != 1:
-        raise RuntimeError('Не нашёл проверку активации в сборке — обновите tests/harness.py')
-    (d / 'index.html').write_text(html.replace(ACTIVATION, 'if(0)return ca();'), encoding='utf-8')
+    # Экран активации убран из приложения (решение владельца 2026-12-05): сборка тестируется как есть, без подмены.
+    # Если когда-нибудь проверка вернётся, harness не должен молча её отключать — тест test_no_login.py это поймает.
+    if ACTIVATION in html:
+        raise RuntimeError('В сборке снова есть экран активации — вход вернули? Обновите tests/test_no_login.py и tests/harness.py осознанно')
+    (d / 'index.html').write_text(html, encoding='utf-8')
     return d
 
 
