@@ -16368,9 +16368,16 @@
   function jc(e) {
     return Ht("pin|" + String(e).trim() + "|" + Vs, 3) !== Hc ? !1 : (qe("admin", lr()), qe("proCode", yx(de())), !0);
   }
+  // Вход (код доступа / PIN администратора) убран по прямому решению владельца (2026-12-05): приложение открывается сразу.
+  // Доступ выдаётся этому телефону автоматически тем же способом, что и при вводе кода (флаги proCode и admin), поэтому
+  // сохранённые данные и остальной код, зависящий от этих флагов, не меняются. Блокировка экрана PIN из настроек
+  // (lockpin/passkey) остаётся и по-прежнему опциональна: без неё приложение не просит ничего.
   var kx = () => {
     let e = Ce("proCode");
-    return !!e && e === yx(de());
+    if (!(e && e === yx(de()))) {
+      try { qe("admin", lr()); qe("proCode", yx(de())); } catch (x) {}
+    }
+    return !0;
   };
   function Us(e) {
     let t = String(e || "")
@@ -29141,7 +29148,7 @@
     if (O0 && e.startsWith("key=")) return Vt() ? Hl(e.slice(4)) : ca((kx(), ""));
     if (O0 && e === "issue" && Vt()) return Hl("");
     if (e === "nurse" && window.__neoNurse) return window.__neoNurse(J);
-    if (O0 && !kx()) return ca();
+    if (O0) kx();
     if (O0 && _x() && !Js()) return P9();
     if (O0 && e === "lock") return y9();
     if (t) return L9(t);
